@@ -14,7 +14,7 @@ pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 || {
 	exit 1
 }
 
-status_out=$(/usr/local/bin/ws-cli status 2>&1) || {
+status_out=$(/usr/local/bin/windscribe-exec status 2>&1) || {
 	err "Windscribe CLI status check failed: ${status_out}"
 	exit 1
 }

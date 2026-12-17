@@ -178,14 +178,14 @@ def load_inventory(conf_path):
 
 
 def query_ws_cli_locations(compose_cmd, service, loc_type):
-    """Run `ws-cli locations` inside the running container if available."""
+    """Run `windscribe-exec locations` inside the running container if available."""
     if not compose_cmd:
         return None
     cmd = shlex.split(compose_cmd) + [
         "exec",
         "-T",
         service,
-        "/usr/local/bin/ws-cli",
+        "/usr/local/bin/windscribe-exec",
         "locations",
     ]
     if loc_type:
@@ -220,7 +220,7 @@ def resolve_server_list(inventory, compose_cmd, service, loc_type):
     if loc_type in ("fav", "static"):
         if ws_lines is None:
             raise RuntimeError(
-                f"Cannot list TYPE={loc_type} servers: container '{service}' is not running or ws-cli failed. "
+                f"Cannot list TYPE={loc_type} servers: container '{service}' is not running or windscribe-exec failed. "
                 "Start the container with 'make up' first."
             )
         entries = []

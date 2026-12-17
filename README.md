@@ -108,7 +108,7 @@ services:
 
 ### 3. Advanced Preferences (`windscribe_cli.conf`)
 
-Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `entrypoint.sh` only updates the managed LAN-bypass and Proxy Gateway keys on boot without overwriting your custom settings.
+Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `windscribe-entrypoint` only updates the managed LAN-bypass and Proxy Gateway keys on boot without overwriting your custom settings.
 
 ---
 

@@ -86,16 +86,18 @@ RUN rm -rf /tmp/windscribe-cli.deb /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # ── Install runtime scripts ──────────────────────────────────────────────────
 COPY scripts/lib/common.sh /usr/local/lib/docker-windscribe/common.sh
-COPY scripts/entrypoint.sh scripts/login.sh scripts/healthcheck.sh /usr/local/bin/
-COPY scripts/windscribe-exec.sh /usr/local/bin/ws-cli
+COPY scripts/windscribe-entrypoint.sh /usr/local/bin/windscribe-entrypoint
+COPY scripts/windscribe-login.sh /usr/local/bin/windscribe-login
+COPY scripts/windscribe-healthcheck.sh /usr/local/bin/windscribe-healthcheck
+COPY scripts/windscribe-exec.sh /usr/local/bin/windscribe-exec
 
 # ── Set runtime script permissions ───────────────────────────────────────────
 RUN chmod +x \
-      /usr/local/bin/entrypoint.sh \
-      /usr/local/bin/login.sh \
-      /usr/local/bin/healthcheck.sh \
-      /usr/local/bin/ws-cli
+      /usr/local/bin/windscribe-entrypoint \
+      /usr/local/bin/windscribe-login \
+      /usr/local/bin/windscribe-healthcheck \
+      /usr/local/bin/windscribe-exec
 
 VOLUME ["/data"]
 
-CMD ["/usr/local/bin/entrypoint.sh"]
+CMD ["/usr/local/bin/windscribe-entrypoint"]

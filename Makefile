@@ -103,19 +103,19 @@ login:
 	@mkdir -p data
 	@cid=$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null); \
 	if [ -n "$$cid" ] && [ "$$(docker inspect -f '{{.State.Running}}' "$$cid" 2>/dev/null)" = "true" ]; then \
-		$(COMPOSE) exec -it $(SERVICE) /usr/local/bin/login.sh; \
+		$(COMPOSE) exec -it $(SERVICE) /usr/local/bin/windscribe-login; \
 	else \
-		$(COMPOSE) run --rm --no-deps -it $(SERVICE) /usr/local/bin/login.sh --standalone; \
+		$(COMPOSE) run --rm --no-deps -it $(SERVICE) /usr/local/bin/windscribe-login --standalone; \
 	fi
 
 # Disconnect + logout. Pass FIREWALL=on to keep the firewall enabled after logout.
 logout:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli logout $(FIREWALL)
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec logout $(FIREWALL)
 
 # Log out (best effort), stop container, and wipe all persisted credentials/config/data.
 clear-data:
 	-@if [ -n "$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null)" ]; then \
-		$(COMPOSE) exec -T $(SERVICE) /usr/local/bin/ws-cli logout >/dev/null 2>&1 || true; \
+		$(COMPOSE) exec -T $(SERVICE) /usr/local/bin/windscribe-exec logout >/dev/null 2>&1 || true; \
 		$(COMPOSE) down; \
 	fi
 	@if [ -d data ]; then \
@@ -134,7 +134,7 @@ servers:
 		no|false|0|off|free|none) pro="no" ;; \
 		*) echo "Invalid PRO='$(strip $(PRO))' (expected true|false|all)" >&2; exit 1 ;; \
 	esac; \
-	out=$$($(COMPOSE) exec -T $(SERVICE) /usr/local/bin/ws-cli locations $(TYPE)) || exit $$?; \
+	out=$$($(COMPOSE) exec -T $(SERVICE) /usr/local/bin/windscribe-exec locations $(TYPE)) || exit $$?; \
 	if [ "$$pro" = "only" ]; then \
 		out=$$(printf '%s\n' "$$out" | grep -F '(Pro)' || true); \
 	elif [ "$$pro" = "no" ]; then \
@@ -155,7 +155,7 @@ servers-ping:
 		true|1|yes|on) avail_flag="--available" ;; \
 		*) echo "Invalid AVAILABLE='$(strip $(AVAILABLE))' (expected true|false)" >&2; exit 1 ;; \
 	esac; \
-	python3 scripts/servers-ping.py \
+	python3 scripts/windscribe-servers-ping.py \
 		--conf "$(CURDIR)/data/.config/Windscribe/Windscribe2.conf" \
 		--compose-cmd "$(COMPOSE)" \
 		--service "$(SERVICE)" \
@@ -169,7 +169,7 @@ servers-ping:
 		--workers "$(WORKERS)"
 
 status:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli status
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec status
 
 # Connect VPN. Examples:
 #   make connect
@@ -178,36 +178,36 @@ status:
 #   make connect STATIC="Dallas"
 connect:
 	@if [ -n "$(strip $(STATIC))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli connect static "$(STATIC)"; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect static "$(STATIC)"; \
 	elif [ -n "$(strip $(LOC))" ] && [ -n "$(strip $(PROTO))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli connect "$(LOC)" "$(PROTO)"; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)" "$(PROTO)"; \
 	elif [ -n "$(strip $(LOC))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli connect "$(LOC)"; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)"; \
 	elif [ -n "$(strip $(PROTO))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli connect "$(PROTO)"; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(PROTO)"; \
 	else \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli connect; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect; \
 	fi
 
 disconnect:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli disconnect
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec disconnect
 
 firewall:
 	@if [ -z "$(strip $(STATE))" ]; then \
 		echo "Usage: make firewall STATE=on|off"; \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli status | grep -i '^Firewall:' || true; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec status | grep -i '^Firewall:' || true; \
 	else \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli firewall "$(STATE)"; \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec firewall "$(STATE)"; \
 	fi
 
 # List all supported VPN protocols and their available ports.
 protocols:
 	@$(COMPOSE) exec -T $(SERVICE) sh -c \
-	'protos=$$(/usr/local/bin/ws-cli ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
+	'protos=$$(/usr/local/bin/windscribe-exec ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
 	'[ -n "$$protos" ] || protos="wireguard udp tcp stealth wstunnel"; '\
 	'header=0; '\
 	'for p in $$protos; do '\
-	'  ports=$$(/usr/local/bin/ws-cli ports "$$p" 2>&1) || { printf "%s\n" "$$ports" >&2; exit 1; }; '\
+	'  ports=$$(/usr/local/bin/windscribe-exec ports "$$p" 2>&1) || { printf "%s\n" "$$ports" >&2; exit 1; }; '\
 	'  if [ "$$header" -eq 0 ]; then '\
 	'    printf "%-10s  %s\n" "PROTOCOL" "PORTS"; '\
 	'    printf "%-10s  %s\n" "----------" "------------------------------------------------------------"; '\
@@ -217,27 +217,27 @@ protocols:
 	'done'
 
 ports:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli ports $(or $(strip $(PROTO)),wireguard)
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ports $(or $(strip $(PROTO)),wireguard)
 
 ip:
 	@$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) curl -fsS --max-time 10 https://api.ipify.org; echo ""
 
 ip-rotate:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli ip rotate
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip rotate
 
 ip-fav:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli ip fav
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip fav
 
 ip-unfav:
 	@test -n "$(strip $(IP))" || { echo "Usage: make ip-unfav IP=1.2.3.4"; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli ip unfav "$(IP)"
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip unfav "$(IP)"
 
 amneziawg:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli amneziawg
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec amneziawg
 
 keylimit:
 	@test -n "$(strip $(MODE))" || { echo "Usage: make keylimit MODE=keep|delete"; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli keylimit "$(MODE)"
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec keylimit "$(MODE)"
 
 test-proxy:
 	@mode=$$(printf '%s' "$(WINDSCRIBE_PROXY_MODE)" | tr '[:lower:]' '[:upper:]'); \
@@ -251,7 +251,7 @@ test-proxy:
 
 cli:
 	@test -n "$(strip $(CMD))" || { echo "Usage: make cli CMD=\"status\""; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli $(CMD)
+	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec $(CMD)
 
 shell:
 	$(COMPOSE) exec -it $(SERVICE) gosu $(SHELL_USER) /bin/bash

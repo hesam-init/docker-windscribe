@@ -8,7 +8,7 @@ main() {
 	local standalone=0
 	if [[ ${1:-} == "--standalone" ]] || {
 		! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 &&
-			! pgrep -f '/usr/local/bin/entrypoint\.sh' >/dev/null 2>&1
+			! pgrep -f '/usr/local/bin/windscribe-entrypoint([[:space:]]|$)' >/dev/null 2>&1
 	}; then
 		standalone=1
 	fi
