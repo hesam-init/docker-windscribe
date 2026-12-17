@@ -47,6 +47,7 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 | `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional protocol / `protocol:port` (e.g. `wireguard`, `stealth:443`) |
 | `WINDSCRIBE_FIREWALL` | `off` | Firewall state applied after login (`on` or `off`) |
 | `WINDSCRIBE_LAN_BYPASS` | `true` | Sets `AllowLANTraffic` so Docker bridge & host proxy access stay reachable |
+| `WINDSCRIBE_LAN_SUBNETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated IPv4 CIDRs routed via the Docker gateway when `WINDSCRIBE_LAN_BYPASS=true` (`none` to disable) |
 
 ### Built-in Proxy Gateway
 
@@ -82,6 +83,8 @@ With `WINDSCRIBE_PROXY_MODE=SOCKS` and `WINDSCRIBE_PROXY_PORT=1080`:
 ```bash
 curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org
 ```
+
+LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080` when `WINDSCRIBE_LAN_BYPASS=true` (configured by `WINDSCRIBE_LAN_SUBNETS`).
 
 With `WINDSCRIBE_PROXY_MODE=HTTP`:
 

@@ -158,6 +158,72 @@ sync_windscribe_conf() {
 	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, Proxy=${proxy_enabled} ${proxy_mode}:${proxy_port})"
 }
 
+# Add explicit main-table routes for LAN/RFC1918 subnets via the container's default
+# Docker bridge gateway so return traffic for LAN proxy clients does not fall through
+# into the VPN tunnel (WireGuard table 51820 / OpenVPN /1 routes).
+setup_lan_routes() {
+	local lan_bypass subnets gw dev raw_cidr cidr
+	local -a subnet_list configured=()
+
+	lan_bypass=$(normalize_bool "${WINDSCRIBE_LAN_BYPASS:-true}") || lan_bypass="true"
+	if [[ $lan_bypass != "true" ]]; then
+		log "WINDSCRIBE_LAN_BYPASS=false; skipping LAN bypass routes"
+		return 0
+	fi
+
+	subnets=${WINDSCRIBE_LAN_SUBNETS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+	if [[ ${subnets,,} == "none" ]]; then
+		log "WINDSCRIBE_LAN_SUBNETS=none; skipping LAN bypass routes"
+		return 0
+	fi
+
+	read -r gw dev < <(
+		ip -4 route show default 2>/dev/null | awk '
+			{
+				g = ""; d = ""
+				for (i = 1; i <= NF; i++) {
+					if ($i == "via" && i < NF) g = $(i + 1)
+					if ($i == "dev" && i < NF) d = $(i + 1)
+				}
+				if (g != "" && d != "") {
+					print g, d
+					exit
+				}
+			}
+		'
+	)
+	if [[ -z ${gw:-} || -z ${dev:-} ]]; then
+		warn "Could not determine default IPv4 gateway/interface; skipping LAN bypass routes"
+		return 0
+	fi
+
+	IFS=',' read -r -a subnet_list <<<"$subnets"
+	for raw_cidr in "${subnet_list[@]}"; do
+		cidr=${raw_cidr//[[:space:]]/}
+		[[ -n $cidr ]] || continue
+
+		if [[ ! $cidr =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([1-9]|[12][0-9]|3[0-2])$ ]]; then
+			warn "Ignoring invalid WINDSCRIBE_LAN_SUBNETS entry '${cidr}'"
+			continue
+		fi
+
+		if [[ -n $(ip -4 route show exact "$cidr" scope link 2>/dev/null) ]]; then
+			log "Skipping LAN route ${cidr} (already directly connected via kernel link route)"
+			continue
+		fi
+
+		if ip -4 route replace "$cidr" via "$gw" dev "$dev"; then
+			configured+=("$cidr")
+		else
+			warn "Failed to add LAN route ${cidr} via ${gw} dev ${dev}"
+		fi
+	done
+
+	if ((${#configured[@]} > 0)); then
+		log "Configured LAN bypass routes via ${gw} (${dev}): ${configured[*]}"
+	fi
+}
+
 apply_vpn_preferences() {
 	local fw=${WINDSCRIBE_FIREWALL:-}
 	[[ -n $fw ]] || return 0

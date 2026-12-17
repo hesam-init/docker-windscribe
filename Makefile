@@ -52,6 +52,7 @@ STATE ?=
 FIREWALL ?=
 MODE ?=
 IP ?=
+HOST ?= 127.0.0.1
 CMD ?=
 USER ?= wsuser
 
@@ -221,9 +222,9 @@ keylimit:
 test-proxy:
 	@mode=$$(printf '%s' "$(WINDSCRIBE_PROXY_MODE)" | tr '[:lower:]' '[:upper:]'); \
 	if [ "$$mode" = "HTTP" ]; then \
-		proxy_url="http://127.0.0.1:$(WINDSCRIBE_PROXY_PORT)"; \
+		proxy_url="http://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
 	else \
-		proxy_url="socks5h://127.0.0.1:$(WINDSCRIBE_PROXY_PORT)"; \
+		proxy_url="socks5h://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
 	fi; \
 	echo "Testing proxy $$proxy_url..."; \
 	curl -fsS --max-time 10 --proxy "$$proxy_url" https://api.ipify.org; echo ""
@@ -261,6 +262,6 @@ help:
 	@echo "    make ip-rotate / ip-fav / ip-unfav IP=..."
 	@echo "    make amneziawg          List AmneziaWG censorship presets"
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
-	@echo "    make test-proxy         Test exposed proxy (127.0.0.1:$(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
+	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
 	@echo "    make shell              Open shell in container (USER=wsuser|root)"

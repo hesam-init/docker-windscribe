@@ -46,6 +46,7 @@ main() {
 	ensure_machine_id
 	cleanup_stale_runtime
 	sync_windscribe_conf
+	setup_lan_routes
 
 	start_helper
 	start_engine
