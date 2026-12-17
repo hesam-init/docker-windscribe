@@ -54,7 +54,11 @@ MODE ?=
 IP ?=
 HOST ?= 127.0.0.1
 CMD ?=
-USER ?= wsuser
+ifeq ($(origin USER),command line)
+SHELL_USER ?= $(or $(strip $(USER)),wsuser)
+else
+SHELL_USER ?= wsuser
+endif
 
 .PHONY: all build build-no-cache clean up down restart logs ps config \
         login logout clear-data servers servers-ping status connect disconnect \
@@ -234,7 +238,7 @@ cli:
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli $(CMD)
 
 shell:
-	$(COMPOSE) exec -it $(SERVICE) gosu $(USER) /bin/bash
+	$(COMPOSE) exec -it $(SERVICE) gosu $(SHELL_USER) /bin/bash
 
 help:
 	@echo "docker-windscribe commands:"
@@ -264,4 +268,4 @@ help:
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
 	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
-	@echo "    make shell              Open shell in container (USER=wsuser|root)"
+	@echo "    make shell              Open shell in container (SHELL_USER=wsuser|root)"

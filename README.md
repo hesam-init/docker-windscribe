@@ -133,4 +133,4 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 | `make ip-rotate` / `make ip-fav` / `make ip-unfav IP=...` | Rotate or pin/unpin VPN IP (Pro) |
 | `make amneziawg` / `make keylimit MODE=keep\|delete` | List AmneziaWG presets / set WireGuard key limit policy |
 | `make cli CMD="..."` | Run any arbitrary `windscribe-cli` command |
-| `make shell [USER=wsuser\|root]` | Open an interactive bash shell inside the container |
+| `make shell [SHELL_USER=wsuser\|root]` | Open an interactive bash shell inside the container |
