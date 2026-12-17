@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# Shared constants and helpers for docker-windscribe runtime scripts.
+
+WS_USER="wsuser"
+WS_HOME="/data"
+WS_CONF_DIR="${WS_HOME}/.config/Windscribe"
+WS_CONF="${WS_CONF_DIR}/windscribe_cli.conf"
+
+HELPER_PID=""
+ENGINE_PID=""
+STOPPING=0
+
+log() {
+	printf '%s [INFO] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+warn() {
+	printf '%s [WARN] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2
+}
+
+err() {
+	printf '%s [ERROR] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2
+}
+
+ws_uid() {
+	id -u "$WS_USER"
+}
+
+ws_gid() {
+	id -g "$WS_USER"
+}
+
+ws_runtime_dir() {
+	printf '/run/user/%s\n' "$(ws_uid)"
+}
+
+# Execute windscribe-cli as the non-root runtime user while preserving TTY/stdio.
+run_ws_cli() {
+	env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
+		gosu "$WS_USER" /usr/bin/windscribe-cli "$@"
+}
+
+# Extract a trimmed value from `windscribe-cli status` for a given label (e.g. "Login").
+ws_status_field() {
+	local label=$1
+	local status_out
+	status_out=$(run_ws_cli status 2>/dev/null) || return 1
+	printf '%s\n' "$status_out" | awk -F: -v k="$label" '
+		$1 == k {
+			sub(/^[^:]*:[[:space:]]*/, "", $0)
+			gsub(/[[:space:]]+$/, "", $0)
+			print $0
+			exit
+		}
+	'
+}
+
+normalize_bool() {
+	local val=${1,,}
+	case "$val" in
+	true | 1 | yes | on) printf 'true\n' ;;
+	false | 0 | no | off) printf 'false\n' ;;
+	*)
+		err "Invalid boolean value '$1' (expected true|false)"
+		return 1
+		;;
+	esac
+}
+
+# Idempotently upsert key=value inside [section] of an INI file, preserving all other keys.
+ini_set_key() {
+	local file=$1
+	local section=$2
+	local key=$3
+	local value=$4
+	local tmp="${file}.tmp.$$"
+
+	mkdir -p "$(dirname "$file")"
+	[[ -f $file ]] || : >"$file"
+
+	awk -v sec="$section" -v k="$key" -v v="$value" '
+		BEGIN {
+			in_sec = 0
+			sec_found = 0
+			key_written = 0
+		}
+		/^[[:space:]]*\[.*\][[:space:]]*$/ {
+			if (in_sec && !key_written) {
+				print k "=" v
+				key_written = 1
+			}
+			line_sec = $0
+			sub(/^[[:space:]]*\[/, "", line_sec)
+			sub(/\][[:space:]]*$/, "", line_sec)
+			if (line_sec == sec) {
+				in_sec = 1
+				sec_found = 1
+			} else {
+				in_sec = 0
+			}
+			print $0
+			next
+		}
+		{
+			if (in_sec && $0 ~ "^[[:space:]]*" k "[[:space:]]*=") {
+				if (!key_written) {
+					print k "=" v
+					key_written = 1
+				}
+				next
+			}
+			print $0
+		}
+		END {
+			if (in_sec && !key_written) {
+				print k "=" v
+			} else if (!sec_found) {
+				if (NR > 0) print ""
+				print "[" sec "]"
+				print k "=" v
+			}
+		}
+	' "$file" >"$tmp" && mv "$tmp" "$file"
+}
+
+# Merge managed connection and proxy settings into windscribe_cli.conf.
+sync_windscribe_conf() {
+	local lan_bypass proxy_enabled proxy_mode proxy_port proxy_while_connected
+
+	lan_bypass=$(normalize_bool "${WINDSCRIBE_LAN_BYPASS:-true}")
+	proxy_enabled=$(normalize_bool "${WINDSCRIBE_PROXY_ENABLED:-true}")
+	proxy_while_connected=$(normalize_bool "${WINDSCRIBE_PROXY_WHILE_CONNECTED:-true}")
+
+	proxy_mode=${WINDSCRIBE_PROXY_MODE:-SOCKS}
+	proxy_mode=${proxy_mode^^}
+	case "$proxy_mode" in
+	SOCKS | HTTP) ;;
+	*)
+		err "Invalid WINDSCRIBE_PROXY_MODE='$proxy_mode' (expected SOCKS or HTTP)"
+		return 1
+		;;
+	esac
+
+	proxy_port=${WINDSCRIBE_PROXY_PORT:-1080}
+	if [[ ! $proxy_port =~ ^[0-9]+$ ]] || ((proxy_port < 1024 || proxy_port > 65535)); then
+		err "Invalid WINDSCRIBE_PROXY_PORT='$proxy_port' (expected integer 1024-65535)"
+		return 1
+	fi
+
+	ini_set_key "$WS_CONF" "Connection" "AllowLANTraffic" "$lan_bypass"
+	ini_set_key "$WS_CONF" "Connection" "Autoconnect" "false"
+	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayEnabled" "$proxy_enabled"
+	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayMode" "$proxy_mode"
+	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayPort" "$proxy_port"
+	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayWhileConnected" "$proxy_while_connected"
+
+	chown -R "$(ws_uid):$(ws_gid)" "$WS_CONF_DIR"
+	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, Proxy=${proxy_enabled} ${proxy_mode}:${proxy_port})"
+}
+
+apply_vpn_preferences() {
+	local fw=${WINDSCRIBE_FIREWALL:-}
+	[[ -n $fw ]] || return 0
+	fw=${fw,,}
+	case "$fw" in
+	on | off)
+		log "Setting Windscribe firewall: $fw"
+		if ! run_ws_cli firewall "$fw"; then
+			warn "Failed to set firewall to '$fw'"
+		fi
+		;;
+	*)
+		warn "Ignoring unknown WINDSCRIBE_FIREWALL='$fw' (expected on or off)"
+		;;
+	esac
+}
+
+auto_connect_if_configured() {
+	local auto_connect loc proto
+	auto_connect=$(normalize_bool "${WINDSCRIBE_AUTO_CONNECT:-true}") || return 0
+	loc=${WINDSCRIBE_LOCATION:-}
+	proto=${WINDSCRIBE_PROTOCOL:-}
+
+	if [[ $auto_connect != "true" || -z $loc ]]; then
+		return 0
+	fi
+
+	log "Connecting to Windscribe location='${loc}'${proto:+ protocol='${proto}'}..."
+	if [[ -n $proto ]]; then
+		run_ws_cli connect "$loc" "$proto" || warn "Auto-connect failed (you can retry with 'make connect')."
+	else
+		run_ws_cli connect "$loc" || warn "Auto-connect failed (you can retry with 'make connect')."
+	fi
+}
+
+ensure_tun_device() {
+	if [[ ! -c /dev/net/tun ]]; then
+		log "Creating /dev/net/tun device node..."
+		mkdir -p /dev/net
+		mknod /dev/net/tun c 10 200
+		chmod 0666 /dev/net/tun
+	fi
+}
+
+setup_runtime_user() {
+	local puid=${PUID:-1000}
+	local pgid=${PGID:-1000}
+	local cur_uid cur_gid
+
+	if [[ ! $puid =~ ^[0-9]+$ || ! $pgid =~ ^[0-9]+$ ]]; then
+		err "PUID and PGID must be numeric (got PUID='${puid}', PGID='${pgid}')"
+		exit 1
+	fi
+	if ((puid == 0 || pgid == 0)); then
+		err "PUID and PGID must be non-zero (windscribe-cli cannot run as root)"
+		exit 1
+	fi
+
+	cur_uid=$(id -u "$WS_USER")
+	cur_gid=$(id -g "$WS_USER")
+
+	if ((cur_gid != pgid)); then
+		groupmod -o -g "$pgid" "$WS_USER"
+	fi
+	if ((cur_uid != puid)); then
+		usermod -o -u "$puid" "$WS_USER"
+	fi
+	usermod -aG windscribe "$WS_USER"
+
+	local rdir
+	rdir=$(ws_runtime_dir)
+	mkdir -p \
+		"$WS_HOME" \
+		"$WS_CONF_DIR" \
+		"${WS_HOME}/.local/share/Windscribe" \
+		"${WS_HOME}/.cache/Windscribe" \
+		"$rdir"
+	chown -R "${puid}:${pgid}" "$WS_HOME" "$rdir"
+	chmod 0700 "$rdir"
+}
+
+ensure_machine_id() {
+	local mid_file="${WS_HOME}/.machine-id"
+	local machine_id=""
+
+	if [[ -s $mid_file ]]; then
+		machine_id=$(tr -d '[:space:]' <"$mid_file")
+	fi
+
+	if [[ ! $machine_id =~ ^[0-9a-fA-F]{32}$ ]]; then
+		if command -v dbus-uuidgen >/dev/null 2>&1; then
+			machine_id=$(dbus-uuidgen)
+		else
+			machine_id=$(tr -d '-' </proc/sys/kernel/random/uuid)
+		fi
+		printf '%s\n' "$machine_id" >"$mid_file"
+		chown "$(ws_uid):$(ws_gid)" "$mid_file"
+		chmod 0644 "$mid_file"
+		log "Generated persistent machine-id in ${mid_file}"
+	fi
+
+	printf '%s\n' "$machine_id" >/etc/machine-id
+	mkdir -p /var/lib/dbus
+	printf '%s\n' "$machine_id" >/var/lib/dbus/machine-id
+}
+
+cleanup_stale_runtime() {
+	local rdir
+	rdir=$(ws_runtime_dir)
+	rm -f /var/run/windscribe/helper.sock /var/run/windscribe/app.lock /var/run/windscribe/ovpn-mgmt.sock
+	rm -f "${rdir}/windscribe.lock" "${rdir}/windscribe-localipc.sock"
+}
+
+start_helper() {
+	log "Starting Windscribe helper daemon..."
+	env PATH=/usr/sbin:/usr/bin:/sbin:/bin /opt/windscribe/helper &
+	HELPER_PID=$!
+
+	local i
+	for ((i = 0; i < 30; i++)); do
+		if ! kill -0 "$HELPER_PID" 2>/dev/null; then
+			err "Windscribe helper exited prematurely"
+			return 1
+		fi
+		if [[ -S /var/run/windscribe/helper.sock ]]; then
+			log "Windscribe helper ready (PID ${HELPER_PID})"
+			return 0
+		fi
+		sleep 0.5
+	done
+
+	err "Timed out waiting for /var/run/windscribe/helper.sock"
+	return 1
+}
+
+start_engine() {
+	local rdir
+	rdir=$(ws_runtime_dir)
+
+	log "Starting Windscribe headless engine as ${WS_USER} (UID=$(ws_uid))..."
+	env HOME="$WS_HOME" XDG_RUNTIME_DIR="$rdir" \
+		gosu "$WS_USER" /opt/windscribe/Windscribe &
+	ENGINE_PID=$!
+
+	local i
+	for ((i = 0; i < 40; i++)); do
+		if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
+			err "Windscribe engine exited prematurely"
+			return 1
+		fi
+		if run_ws_cli status >/dev/null 2>&1; then
+			log "Windscribe engine IPC ready (PID ${ENGINE_PID})"
+			return 0
+		fi
+		sleep 0.5
+	done
+
+	err "Timed out waiting for Windscribe engine IPC"
+	return 1
+}
+
+stop_daemons() {
+	((STOPPING)) && return 0
+	STOPPING=1
+
+	if [[ ${1:-} == "--disconnect" ]]; then
+		run_ws_cli disconnect >/dev/null 2>&1 || true
+	fi
+
+	local i
+	# Stop engine first and wait for it to flush Windscribe2.conf / authHash to /data.
+	if [[ -n $ENGINE_PID ]] && kill -0 "$ENGINE_PID" 2>/dev/null; then
+		kill -TERM "$ENGINE_PID" 2>/dev/null || true
+		for ((i = 0; i < 10; i++)); do
+			kill -0 "$ENGINE_PID" 2>/dev/null || break
+			sleep 0.5
+		done
+		kill -KILL "$ENGINE_PID" 2>/dev/null || true
+		wait "$ENGINE_PID" 2>/dev/null || true
+	fi
+
+	if [[ -n $HELPER_PID ]] && kill -0 "$HELPER_PID" 2>/dev/null; then
+		kill -TERM "$HELPER_PID" 2>/dev/null || true
+		for ((i = 0; i < 6; i++)); do
+			kill -0 "$HELPER_PID" 2>/dev/null || break
+			sleep 0.5
+		done
+		kill -KILL "$HELPER_PID" 2>/dev/null || true
+		wait "$HELPER_PID" 2>/dev/null || true
+	fi
+}

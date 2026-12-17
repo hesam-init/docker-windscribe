@@ -1,0 +1,73 @@
+# ─────────────────────────────────────────────
+# Logging presets
+# ─────────────────────────────────────────────
+x-logging-default: &logging-default
+  driver: json-file
+  options:
+    max-size: "2m"
+    max-file: "1"
+
+# ─────────────────────────────────────────────
+# Process presets
+# ─────────────────────────────────────────────
+x-stop: &stop
+  stop_signal: SIGTERM
+  stop_grace_period: 10s
+
+# ─────────────────────────────────────────────
+# Resource presets
+# ─────────────────────────────────────────────
+x-ulimits-default: &ulimits-default
+  nofile:
+    soft: 65536
+    hard: 65536
+
+# ─────────────────────────────────────────────
+# Healthcheck presets
+# ─────────────────────────────────────────────
+x-healthcheck-windscribe: &healthcheck-windscribe
+  test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+  interval: 30s
+  timeout: 15s
+  retries: 3
+  start_period: 25s
+
+services:
+  windscribe-template:
+    <<: *stop
+    build:
+      context: ${PWD}/docker
+      dockerfile: Dockerfile
+      network: host
+      args:
+        DEBIAN_VERSION: ${DEBIAN_VERSION:-trixie-slim}
+        DOCKER_REGISTRY: ${DOCKER_REGISTRY:-}
+        APT_REGISTRY: ${APT_REGISTRY:-}
+        WINDSCRIBE_VERSION: ${WINDSCRIBE_VERSION:-2.25.8}
+        WINDSCRIBE_ARCH: ${WINDSCRIBE_ARCH:-amd64}
+    image: windscribe-cli:latest
+    logging: *logging-default
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      - TZ=${TZ:-Asia/Tehran}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - WINDSCRIBE_AUTO_LOGIN=${WINDSCRIBE_AUTO_LOGIN:-true}
+      - WINDSCRIBE_AUTO_CONNECT=${WINDSCRIBE_AUTO_CONNECT:-true}
+      - WINDSCRIBE_LOCATION=${WINDSCRIBE_LOCATION:-}
+      - WINDSCRIBE_PROTOCOL=${WINDSCRIBE_PROTOCOL:-}
+      - WINDSCRIBE_FIREWALL=${WINDSCRIBE_FIREWALL:-off}
+      - WINDSCRIBE_LAN_BYPASS=${WINDSCRIBE_LAN_BYPASS:-true}
+      - WINDSCRIBE_PROXY_ENABLED=${WINDSCRIBE_PROXY_ENABLED:-true}
+      - WINDSCRIBE_PROXY_MODE=${WINDSCRIBE_PROXY_MODE:-SOCKS}
+      - WINDSCRIBE_PROXY_PORT=${WINDSCRIBE_PROXY_PORT:-1080}
+      - WINDSCRIBE_PROXY_WHILE_CONNECTED=${WINDSCRIBE_PROXY_WHILE_CONNECTED:-true}
+    ulimits: *ulimits-default
+    healthcheck: *healthcheck-windscribe

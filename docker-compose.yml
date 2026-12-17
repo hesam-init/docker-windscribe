@@ -1,0 +1,22 @@
+services:
+  windscribe:
+    extends:
+      file: docker/compose/docker-compose.base.yml
+      service: windscribe-template
+    container_name: windscribe
+    env_file:
+      - path: .env
+        required: false
+        format: raw
+    volumes:
+      - ./data:/data
+    ports:
+      - "${WINDSCRIBE_PROXY_PORT:-1080}:${WINDSCRIBE_PROXY_PORT:-1080}"
+
+  # Example: route another container's traffic directly through Windscribe
+  # app:
+  #   image: curlimages/curl:latest
+  #   network_mode: "service:windscribe"
+  #   depends_on:
+  #     windscribe:
+  #       condition: service_healthy
