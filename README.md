@@ -41,7 +41,6 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 | `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `windscribe` user (cannot be `0`) |
 | `WINDSCRIBE_USERNAME` | *(empty)* | Optional Windscribe username (prompted during `make login` if unset) |
 | `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset) |
-| `WINDSCRIBE_AUTO_LOGIN` | `true` | Attempt non-interactive login on boot when credentials are set |
 | `WINDSCRIBE_AUTO_CONNECT` | `true` | Auto-connect on startup/login when `WINDSCRIBE_LOCATION` is set |
 | `WINDSCRIBE_LOCATION` | *(empty)* | Auto-connect location (e.g. `best`, `US`, `Toronto`, `"New York"`) |
 | `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional protocol / `protocol:port` (e.g. `wireguard`, `stealth:443`) |
@@ -64,7 +63,7 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 
 Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as **ASCII art** in an interactive terminal (TTY):
 
-- If a CAPTCHA or 2FA code is needed during container startup, the container **stays running** cleanly without crash-looping.
+- If no saved session exists during container startup, the container **stays running** cleanly without crash-looping until you authenticate.
 - Run `make login` **either before or after `make up`**:
   - If the container is already running, it attaches an interactive terminal (`docker compose exec -it`).
   - If the container is stopped, it runs a temporary one-shot container (`docker compose run --rm`) that saves your authenticated session into `./data`.

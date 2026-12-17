@@ -5,7 +5,7 @@ set -Eeuo pipefail
 source /usr/local/lib/docker-windscribe/common.sh
 
 handle_startup_auth() {
-	local login_state="" auto_login login_out
+	local login_state=""
 
 	if ! wait_for_login_settled login_state; then
 		err "Failed to determine Windscribe login state."
@@ -15,35 +15,20 @@ handle_startup_auth() {
 
 	case "$login_state" in
 	"Logged in")
-		;;
-	"Logging in" | "Logging out")
-		warn "Windscribe login state did not settle in time (still '${login_state}'); skipping auto-login."
-		warn "Check 'make status' shortly, or run 'make login' if authentication is needed."
-		return 0
-		;;
-	*)
-		auto_login=$(normalize_bool "${WINDSCRIBE_AUTO_LOGIN:-true}") || auto_login="true"
-		if [[ $auto_login == "true" && -n ${WINDSCRIBE_USERNAME:-} && -n ${WINDSCRIBE_PASSWORD:-} ]]; then
-			log "Attempting non-interactive login for '${WINDSCRIBE_USERNAME}'..."
-			if login_out=$(run_ws_cli login "$WINDSCRIBE_USERNAME" "$WINDSCRIBE_PASSWORD" </dev/null 2>&1); then
-				log "Auto-login succeeded."
-				login_state="Logged in"
-			else
-				warn "Auto-login could not complete: ${login_out}"
-				warn "If a CAPTCHA or 2FA code is required, run 'make login' in your terminal."
-			fi
-		elif [[ $login_state == Error:* ]]; then
-			warn "Windscribe session restore failed (${login_state}). Run 'make login' in your terminal to authenticate."
-		else
-			log "Not logged in. Run 'make login' in your terminal to authenticate."
-		fi
-		;;
-	esac
-
-	if [[ $login_state == "Logged in" ]]; then
 		apply_vpn_preferences
 		auto_connect_if_configured
-	fi
+		;;
+	"Logging in" | "Logging out")
+		warn "Windscribe login state did not settle in time (still '${login_state}'); skipping startup VPN setup."
+		warn "Check 'make status' shortly, or run 'make login' if authentication is needed."
+		;;
+	Error:*)
+		warn "Windscribe session restore failed (${login_state}). Run 'make login' in your terminal to authenticate."
+		;;
+	*)
+		log "Not logged in. Run 'make login' in your terminal to authenticate."
+		;;
+	esac
 }
 
 shutdown_handler() {
