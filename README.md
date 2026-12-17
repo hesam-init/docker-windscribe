@@ -38,7 +38,7 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 | Variable | Default | Description |
 |---|---|---|
 | `TZ` | `Asia/Tehran` | Container timezone |
-| `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `wsuser` (cannot be `0`) |
+| `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `windscribe` user (cannot be `0`) |
 | `WINDSCRIBE_USERNAME` | *(empty)* | Optional Windscribe username (prompted during `make login` if unset) |
 | `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset) |
 | `WINDSCRIBE_AUTO_LOGIN` | `true` | Attempt non-interactive login on boot when credentials are set |
@@ -128,9 +128,10 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 | `make connect [LOC=best] [PROTO=wireguard:443]` | Connect to a server (`STATIC="City"` for static IPs) |
 | `make disconnect` | Disconnect the active VPN tunnel |
 | `make firewall STATE=on\|off` | Enable or disable Windscribe firewall |
+| `make protocols` | List all supported VPN protocols and their available ports |
 | `make ports [PROTO=wireguard]` | List supported ports for a protocol |
 | `make ip` / `make test-proxy` | Check container external IP or test the host-exposed proxy |
 | `make ip-rotate` / `make ip-fav` / `make ip-unfav IP=...` | Rotate or pin/unpin VPN IP (Pro) |
 | `make amneziawg` / `make keylimit MODE=keep\|delete` | List AmneziaWG presets / set WireGuard key limit policy |
 | `make cli CMD="..."` | Run any arbitrary `windscribe-cli` command |
-| `make shell [SHELL_USER=wsuser\|root]` | Open an interactive bash shell inside the container |
+| `make shell [SHELL_USER=windscribe\|root]` | Open an interactive bash shell inside the container |

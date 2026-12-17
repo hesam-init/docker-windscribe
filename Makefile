@@ -55,14 +55,14 @@ IP ?=
 HOST ?= 127.0.0.1
 CMD ?=
 ifeq ($(origin USER),command line)
-SHELL_USER ?= $(or $(strip $(USER)),wsuser)
+SHELL_USER ?= $(or $(strip $(USER)),windscribe)
 else
-SHELL_USER ?= wsuser
+SHELL_USER ?= windscribe
 endif
 
 .PHONY: all build build-no-cache clean up down restart logs ps config \
         login logout clear-data servers servers-ping status connect disconnect \
-        firewall ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
+        firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
         test-proxy cli shell help
 
 all: build
@@ -200,6 +200,22 @@ firewall:
 		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli firewall "$(STATE)"; \
 	fi
 
+# List all supported VPN protocols and their available ports.
+protocols:
+	@$(COMPOSE) exec -T $(SERVICE) sh -c \
+	'protos=$$(/usr/local/bin/ws-cli ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
+	'[ -n "$$protos" ] || protos="wireguard udp tcp stealth wstunnel"; '\
+	'header=0; '\
+	'for p in $$protos; do '\
+	'  ports=$$(/usr/local/bin/ws-cli ports "$$p" 2>&1) || { printf "%s\n" "$$ports" >&2; exit 1; }; '\
+	'  if [ "$$header" -eq 0 ]; then '\
+	'    printf "%-10s  %s\n" "PROTOCOL" "PORTS"; '\
+	'    printf "%-10s  %s\n" "----------" "------------------------------------------------------------"; '\
+	'    header=1; '\
+	'  fi; '\
+	'  printf "%-10s  %s\n" "$$p" "$$ports"; '\
+	'done'
+
 ports:
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli ports $(or $(strip $(PROTO)),wireguard)
 
@@ -261,6 +277,7 @@ help:
 	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=wireguard:443, STATIC=Dallas)"
 	@echo "    make disconnect         Disconnect VPN"
 	@echo "    make firewall           Toggle firewall (STATE=on|off)"
+	@echo "    make protocols          List all supported protocols and their ports"
 	@echo "    make ports              List protocol ports (PROTO=wireguard|stealth|...)"
 	@echo "    make ip                 Show external IP from inside container"
 	@echo "    make ip-rotate / ip-fav / ip-unfav IP=..."
@@ -268,4 +285,4 @@ help:
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
 	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
-	@echo "    make shell              Open shell in container (SHELL_USER=wsuser|root)"
+	@echo "    make shell              Open shell in container (SHELL_USER=windscribe|root)"

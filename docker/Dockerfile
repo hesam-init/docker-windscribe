@@ -50,9 +50,9 @@ RUN apt update && apt install -y --no-install-recommends \
 # ── Clean APT package lists ──────────────────────────────────────────────────
 RUN rm -rf /var/lib/apt/lists/*
 
-# ── Create non-root runtime user (before .deb so wsuser cleanly gets 1000:1000) ──
-RUN groupadd -g 1000 wsuser && \
-    useradd -m -u 1000 -g 1000 -d /data -s /bin/bash wsuser
+# ── Create windscribe runtime user and group (before .deb so it gets 1000:1000) ──
+RUN groupadd -g 1000 windscribe && \
+    useradd -m -u 1000 -g 1000 -d /data -s /bin/bash windscribe
 
 # ── Download Windscribe CLI .deb from GitHub releases ────────────────────────
 RUN deb_url="https://github.com/Windscribe/Desktop-App/releases/download/v${WINDSCRIBE_VERSION}/windscribe-cli_${WINDSCRIBE_VERSION}_${WINDSCRIBE_ARCH}.deb" && \
@@ -62,11 +62,6 @@ RUN deb_url="https://github.com/Windscribe/Desktop-App/releases/download/v${WIND
 # ── Install Windscribe CLI .deb ──────────────────────────────────────────────
 RUN apt update && \
     apt install -y --no-install-recommends /tmp/windscribe-cli.deb
-
-# ── Configure Windscribe group and user membership ───────────────────────────
-RUN (getent group windscribe >/dev/null 2>&1 || groupadd windscribe) && \
-    (id -u windscribe >/dev/null 2>&1 || useradd -r -g windscribe -s /bin/false windscribe) && \
-    usermod -aG windscribe wsuser
 
 # ── Configure Windscribe CLI symlink and binary permissions ──────────────────
 RUN ln -sf /opt/windscribe/windscribe-cli /usr/bin/windscribe-cli && \

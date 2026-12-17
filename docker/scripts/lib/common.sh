@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared constants and helpers for docker-windscribe runtime scripts.
 
-WS_USER="wsuser"
+WS_USER="windscribe"
 WS_HOME="/data"
 WS_CONF_DIR="${WS_HOME}/.config/Windscribe"
 WS_CONF="${WS_CONF_DIR}/windscribe_cli.conf"
@@ -36,8 +36,13 @@ ws_runtime_dir() {
 
 # Execute windscribe-cli as the non-root runtime user while preserving TTY/stdio.
 run_ws_cli() {
-	env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
-		gosu "$WS_USER" /usr/bin/windscribe-cli "$@"
+	if [[ $(id -u) -eq $(ws_uid) ]]; then
+		env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
+			/usr/bin/windscribe-cli "$@"
+	else
+		env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
+			gosu "$WS_USER" /usr/bin/windscribe-cli "$@"
+	fi
 }
 
 # Extract a trimmed value from `windscribe-cli status` for a given label (e.g. "Login").
@@ -353,11 +358,12 @@ setup_runtime_user() {
 
 	if ((cur_gid != pgid)); then
 		groupmod -o -g "$pgid" "$WS_USER"
+		chgrp "$WS_USER" /opt/windscribe/Windscribe
+		chmod 2755 /opt/windscribe/Windscribe
 	fi
 	if ((cur_uid != puid)); then
 		usermod -o -u "$puid" "$WS_USER"
 	fi
-	usermod -aG windscribe "$WS_USER"
 
 	local rdir
 	rdir=$(ws_runtime_dir)
