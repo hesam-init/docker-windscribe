@@ -120,6 +120,7 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 | `make logout [FIREWALL=on]` | Disconnect and log out |
 | `make clear-data` | Log out, stop container, and delete all data in `./data` |
 | `make servers [TYPE=fav\|static] [FILTER=US]` | List available Windscribe locations |
+| `make servers-ping [FILTER=US] [AVAILABLE=1] [SORT=ping\|name]` | List all Windscribe servers with live host-side ping latency (fastest first by default) |
 | `make status` | Show current login, connection, protocol, IP, firewall, and data usage |
 | `make connect [LOC=best] [PROTO=wireguard:443]` | Connect to a server (`STATIC="City"` for static IPs) |
 | `make disconnect` | Disconnect the active VPN tunnel |

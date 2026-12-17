@@ -42,6 +42,11 @@ PROTO ?=
 STATIC ?=
 TYPE ?=
 FILTER ?=
+AVAILABLE ?=
+SORT ?= ping
+COUNT ?= 2
+TIMEOUT ?= 2
+WORKERS ?= 50
 STATE ?=
 FIREWALL ?=
 MODE ?=
@@ -50,7 +55,7 @@ CMD ?=
 USER ?= wsuser
 
 .PHONY: all build build-no-cache clean up down restart logs ps config \
-        login logout clear-data servers status connect disconnect \
+        login logout clear-data servers servers-ping status connect disconnect \
         firewall ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
         test-proxy cli shell help
 
@@ -121,6 +126,21 @@ servers:
 	else \
 		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli locations $(TYPE); \
 	fi
+
+# List Windscribe servers with live ping latency (measured from host for direct RTT).
+# Optional: TYPE=fav|static, FILTER=<pattern>, AVAILABLE=1, SORT=ping|name, COUNT=2, TIMEOUT=2
+servers-ping:
+	@python3 scripts/servers-ping.py \
+		--conf "$(CURDIR)/data/.config/Windscribe/Windscribe2.conf" \
+		--compose-cmd "$(COMPOSE)" \
+		--service "$(SERVICE)" \
+		$(if $(strip $(TYPE)),--type "$(strip $(TYPE))",) \
+		$(if $(strip $(FILTER)),--filter "$(strip $(FILTER))",) \
+		$(if $(filter 1 true TRUE yes YES on ON,$(strip $(AVAILABLE))),--available,) \
+		--sort "$(SORT)" \
+		--count "$(COUNT)" \
+		--timeout "$(TIMEOUT)" \
+		--workers "$(WORKERS)"
 
 status:
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli status
@@ -210,6 +230,7 @@ help:
 	@echo ""
 	@echo "  VPN & proxy operations:"
 	@echo "    make servers            List locations (optional: TYPE=fav|static, FILTER=US)"
+	@echo "    make servers-ping       List all servers with live ping (FILTER=US, AVAILABLE=1, SORT=ping|name)"
 	@echo "    make status             Show Windscribe status"
 	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=wireguard:443, STATIC=Dallas)"
 	@echo "    make disconnect         Disconnect VPN"
