@@ -55,6 +55,72 @@ ws_status_field() {
 	'
 }
 
+# Wait for an already-running container's Windscribe engine IPC to become responsive.
+wait_for_engine_ipc() {
+	local timeout=${1:-20}
+	local max_polls i
+
+	if [[ ! $timeout =~ ^[0-9]+$ ]] || ((timeout < 1)); then
+		timeout=20
+	fi
+	max_polls=$((timeout * 2))
+
+	for ((i = 0; i < max_polls; i++)); do
+		if run_ws_cli status >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 0.5
+	done
+
+	err "Timed out waiting for Windscribe engine IPC to become ready"
+	return 1
+}
+
+# Wait for Windscribe's transient login state ("Logging in" / "Logging out")
+# to settle, storing the resulting Login field value in the named variable.
+wait_for_login_settled() {
+	local -n _ws_login_out=$1
+	local timeout=${2:-${WINDSCRIBE_LOGIN_WAIT_TIMEOUT:-30}}
+	local max_polls i state logged_wait=0
+
+	if [[ ! $timeout =~ ^[0-9]+$ ]] || ((timeout < 1)); then
+		warn "Invalid WINDSCRIBE_LOGIN_WAIT_TIMEOUT='${timeout}'; defaulting to 30s"
+		timeout=30
+	fi
+	max_polls=$((timeout * 2))
+
+	state=$(ws_status_field "Login" || true)
+	for ((i = 0; i < max_polls; i++)); do
+		case "$state" in
+		"Logging in" | "Logging out" | "")
+			if ((!logged_wait)); then
+				log "Windscribe login state is '${state:-unknown}'; waiting up to ${timeout}s for session to settle..."
+				logged_wait=1
+			fi
+			if [[ -n ${ENGINE_PID:-} ]]; then
+				if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
+					err "Windscribe engine (PID ${ENGINE_PID}) exited while waiting for login to settle"
+					_ws_login_out=""
+					return 1
+				fi
+			elif ! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1; then
+				err "Windscribe engine is not running while waiting for login to settle"
+				_ws_login_out=""
+				return 1
+			fi
+			sleep 0.5
+			state=$(ws_status_field "Login" || true)
+			;;
+		*)
+			break
+			;;
+		esac
+	done
+
+	_ws_login_out=$state
+	return 0
+}
+
 normalize_bool() {
 	local val=${1,,}
 	case "$val" in

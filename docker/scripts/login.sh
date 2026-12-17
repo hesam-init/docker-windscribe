@@ -6,7 +6,10 @@ source /usr/local/lib/docker-windscribe/common.sh
 
 main() {
 	local standalone=0
-	if [[ ${1:-} == "--standalone" ]] || ! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1; then
+	if [[ ${1:-} == "--standalone" ]] || {
+		! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 &&
+			! pgrep -f '/usr/local/bin/entrypoint\.sh' >/dev/null 2>&1
+	}; then
 		standalone=1
 	fi
 
@@ -23,17 +26,23 @@ main() {
 		sync_windscribe_conf
 		start_helper
 		start_engine
+	elif ! run_ws_cli status >/dev/null 2>&1; then
+		log "Waiting for running container's Windscribe engine to finish starting..."
+		wait_for_engine_ipc
 	fi
 
 	if [[ ! -t 0 ]]; then
 		warn "Stdin is not a TTY; interactive prompts (CAPTCHA / 2FA) require 'make login' in a terminal."
 	fi
 
-	local login_state
-	login_state=$(ws_status_field "Login" || true)
+	local login_state=""
+	wait_for_login_settled login_state || true
 	if [[ $login_state == "Logged in" ]]; then
 		log "Already logged in to Windscribe. Run 'make logout' first if you want to switch accounts."
 		exit 0
+	elif [[ $login_state == "Logging in" || $login_state == "Logging out" ]]; then
+		warn "Windscribe is still transitioning ('${login_state}'). Check 'make status' or retry in a moment."
+		exit 1
 	fi
 
 	if [[ -n ${WINDSCRIBE_USERNAME:-} && -n ${WINDSCRIBE_PASSWORD:-} ]]; then

@@ -5,12 +5,23 @@ set -Eeuo pipefail
 source /usr/local/lib/docker-windscribe/common.sh
 
 handle_startup_auth() {
-	local login_state auto_login login_out
+	local login_state="" auto_login login_out
 
-	login_state=$(ws_status_field "Login" || true)
+	if ! wait_for_login_settled login_state; then
+		err "Failed to determine Windscribe login state."
+		return 1
+	fi
 	log "Current Windscribe login state: ${login_state:-unknown}"
 
-	if [[ $login_state != "Logged in" ]]; then
+	case "$login_state" in
+	"Logged in")
+		;;
+	"Logging in" | "Logging out")
+		warn "Windscribe login state did not settle in time (still '${login_state}'); skipping auto-login."
+		warn "Check 'make status' shortly, or run 'make login' if authentication is needed."
+		return 0
+		;;
+	*)
 		auto_login=$(normalize_bool "${WINDSCRIBE_AUTO_LOGIN:-true}") || auto_login="true"
 		if [[ $auto_login == "true" && -n ${WINDSCRIBE_USERNAME:-} && -n ${WINDSCRIBE_PASSWORD:-} ]]; then
 			log "Attempting non-interactive login for '${WINDSCRIBE_USERNAME}'..."
@@ -21,10 +32,13 @@ handle_startup_auth() {
 				warn "Auto-login could not complete: ${login_out}"
 				warn "If a CAPTCHA or 2FA code is required, run 'make login' in your terminal."
 			fi
+		elif [[ $login_state == Error:* ]]; then
+			warn "Windscribe session restore failed (${login_state}). Run 'make login' in your terminal to authenticate."
 		else
 			log "Not logged in. Run 'make login' in your terminal to authenticate."
 		fi
-	fi
+		;;
+	esac
 
 	if [[ $login_state == "Logged in" ]]; then
 		apply_vpn_preferences
