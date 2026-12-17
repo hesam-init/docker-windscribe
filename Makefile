@@ -42,6 +42,7 @@ PROTO ?=
 STATIC ?=
 TYPE ?=
 FILTER ?=
+PRO ?=
 AVAILABLE ?=
 SORT ?= ping
 COUNT ?= 2
@@ -119,24 +120,44 @@ clear-data:
 	fi
 	@echo "Windscribe data cleared. Run 'make up' and 'make login' to sign in again."
 
-# List Windscribe servers. Optional: TYPE=fav|static, FILTER=<pattern>
+# List Windscribe servers. Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>
 servers:
-	@if [ -n "$(strip $(FILTER))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli locations $(TYPE) | grep -i -- "$(FILTER)"; \
-	else \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/ws-cli locations $(TYPE); \
-	fi
+	@pro=$$(printf '%s' "$(strip $(PRO))" | tr '[:upper:]' '[:lower:]'); \
+	case "$$pro" in \
+		""|all) pro="all" ;; \
+		yes|true|1|on|only) pro="only" ;; \
+		no|false|0|off|free|none) pro="no" ;; \
+		*) echo "Invalid PRO='$(strip $(PRO))' (expected true|false|all)" >&2; exit 1 ;; \
+	esac; \
+	out=$$($(COMPOSE) exec -T $(SERVICE) /usr/local/bin/ws-cli locations $(TYPE)) || exit $$?; \
+	if [ "$$pro" = "only" ]; then \
+		out=$$(printf '%s\n' "$$out" | grep -F '(Pro)' || true); \
+	elif [ "$$pro" = "no" ]; then \
+		out=$$(printf '%s\n' "$$out" | grep -Fv '(Pro)' || true); \
+	fi; \
+	if [ -n "$(strip $(FILTER))" ]; then \
+		out=$$(printf '%s\n' "$$out" | grep -i -- "$(FILTER)" || true); \
+	fi; \
+	[ -n "$$out" ] && printf '%s\n' "$$out" || true
 
 # List Windscribe servers with live ping latency (measured from host for direct RTT).
-# Optional: TYPE=fav|static, FILTER=<pattern>, AVAILABLE=1, SORT=ping|name, COUNT=2, TIMEOUT=2
+# Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>, AVAILABLE=true, SORT=ping|name, COUNT=2, TIMEOUT=2
 servers-ping:
-	@python3 scripts/servers-ping.py \
+	@avail=$$(printf '%s' "$(strip $(AVAILABLE))" | tr '[:upper:]' '[:lower:]'); \
+	avail_flag=""; \
+	case "$$avail" in \
+		""|false|0|no|off) ;; \
+		true|1|yes|on) avail_flag="--available" ;; \
+		*) echo "Invalid AVAILABLE='$(strip $(AVAILABLE))' (expected true|false)" >&2; exit 1 ;; \
+	esac; \
+	python3 scripts/servers-ping.py \
 		--conf "$(CURDIR)/data/.config/Windscribe/Windscribe2.conf" \
 		--compose-cmd "$(COMPOSE)" \
 		--service "$(SERVICE)" \
 		$(if $(strip $(TYPE)),--type "$(strip $(TYPE))",) \
+		$(if $(strip $(PRO)),--pro "$(strip $(PRO))",) \
 		$(if $(strip $(FILTER)),--filter "$(strip $(FILTER))",) \
-		$(if $(filter 1 true TRUE yes YES on ON,$(strip $(AVAILABLE))),--available,) \
+		$$avail_flag \
 		--sort "$(SORT)" \
 		--count "$(COUNT)" \
 		--timeout "$(TIMEOUT)" \
@@ -229,8 +250,8 @@ help:
 	@echo "    make clear-data         Log out, stop container, and wipe ./data credentials & config"
 	@echo ""
 	@echo "  VPN & proxy operations:"
-	@echo "    make servers            List locations (optional: TYPE=fav|static, FILTER=US)"
-	@echo "    make servers-ping       List all servers with live ping (FILTER=US, AVAILABLE=1, SORT=ping|name)"
+	@echo "    make servers            List locations (TYPE=fav|static, PRO=true|false, FILTER=US)"
+	@echo "    make servers-ping       List servers with live ping (PRO=true|false, FILTER=US, AVAILABLE=true, SORT=ping|name)"
 	@echo "    make status             Show Windscribe status"
 	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=wireguard:443, STATIC=Dallas)"
 	@echo "    make disconnect         Disconnect VPN"

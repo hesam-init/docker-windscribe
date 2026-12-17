@@ -30,6 +30,18 @@ def positive_int(value):
     return ival
 
 
+def parse_pro_mode(value):
+    """Normalize PRO filter flag to 'all', 'only', or 'no'."""
+    norm = value.strip().lower()
+    if norm in ("", "all"):
+        return "all"
+    if norm in ("yes", "true", "1", "on", "only"):
+        return "only"
+    if norm in ("no", "false", "0", "off", "free", "none"):
+        return "no"
+    raise argparse.ArgumentTypeError(f"invalid PRO value {value!r} (expected true|false|all)")
+
+
 def decode_qsettings_value(raw):
     """Decode a QSettings INI string value into a Python string."""
     raw = raw.strip()
@@ -281,8 +293,8 @@ def resolve_server_list(inventory, compose_cmd, service, loc_type):
     return list(inventory["entries"]), best_location
 
 
-def filter_entries(entries, available_only, filter_pattern):
-    """Filter server entries by availability and optional regex/substring pattern."""
+def filter_entries(entries, available_only, pro_mode, filter_pattern):
+    """Filter server entries by availability, Pro tag, and optional regex/substring pattern."""
     result = entries
     if available_only:
         result = [
@@ -293,6 +305,11 @@ def filter_entries(entries, available_only, filter_pattern):
             and "(Pro)" not in e["label"]
             and "(Disabled)" not in e["label"]
         ]
+
+    if pro_mode == "only":
+        result = [e for e in result if "(Pro)" in e["label"]]
+    elif pro_mode == "no":
+        result = [e for e in result if "(Pro)" not in e["label"]]
 
     if filter_pattern:
         try:
@@ -430,6 +447,12 @@ def parse_args(argv):
         help="Show only unlocked, non-disabled servers",
     )
     parser.add_argument(
+        "--pro",
+        type=parse_pro_mode,
+        default="all",
+        help="Filter by Pro tag: true (Pro only), false (non-Pro only), all (default)",
+    )
+    parser.add_argument(
         "--sort",
         choices=["ping", "name"],
         default="ping",
@@ -478,7 +501,7 @@ def main(argv=None):
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    filtered = filter_entries(entries, args.available, args.filter)
+    filtered = filter_entries(entries, args.available, args.pro, args.filter)
     if not filtered:
         print("No matching servers found.", file=sys.stderr)
         return 0
@@ -532,7 +555,7 @@ def main(argv=None):
     ok_count = sum(1 for _, _, rtt in results if rtt is not None)
     fail_count = total - ok_count
     summary = f"Pinged {total} servers ({ok_count} reachable, {fail_count} unreachable) in {elapsed:.1f}s"
-    if best_location and not args.filter and not args.type:
+    if best_location and not args.filter and not args.type and args.pro != "only":
         summary += f" | Windscribe best: {best_location}"
     print(summary, file=sys.stderr)
     return 0
