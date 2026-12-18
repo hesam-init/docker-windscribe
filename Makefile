@@ -17,6 +17,7 @@ WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8
 WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
 WINDSCRIBE_PROXY_MODE ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_MODE)),SOCKS)
 WINDSCRIBE_PROXY_PORT ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_PORT)),1080)
+WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
 
 export DEBIAN_VERSION DOCKER_REGISTRY APT_REGISTRY WINDSCRIBE_VERSION WINDSCRIBE_ARCH
 
@@ -40,6 +41,11 @@ EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
 LOC ?=
 PROTO ?=
 STATIC ?=
+ifeq ($(origin PROTO),command line)
+CONNECT_PROTO := $(strip $(PROTO))
+else
+CONNECT_PROTO := $(or $(strip $(PROTO)),$(strip $(WINDSCRIBE_PROTOCOL)))
+endif
 TYPE ?=
 FILTER ?=
 PRO ?=
@@ -171,20 +177,24 @@ servers-ping:
 status:
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec status
 
-# Connect VPN. Examples:
+# Connect VPN (defaults protocol to WINDSCRIBE_PROTOCOL from .env unless PROTO= is passed).
+# Examples:
 #   make connect
 #   make connect LOC=best
 #   make connect LOC="New York" PROTO=wireguard:443
+#   make connect PROTO=
 #   make connect STATIC="Dallas"
 connect:
-	@if [ -n "$(strip $(STATIC))" ]; then \
+	@if [ -n "$(strip $(STATIC))" ] && [ -n "$(CONNECT_PROTO)" ]; then \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect static "$(STATIC)" "$(CONNECT_PROTO)"; \
+	elif [ -n "$(strip $(STATIC))" ]; then \
 		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect static "$(STATIC)"; \
-	elif [ -n "$(strip $(LOC))" ] && [ -n "$(strip $(PROTO))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)" "$(PROTO)"; \
+	elif [ -n "$(strip $(LOC))" ] && [ -n "$(CONNECT_PROTO)" ]; then \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)" "$(CONNECT_PROTO)"; \
 	elif [ -n "$(strip $(LOC))" ]; then \
 		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)"; \
-	elif [ -n "$(strip $(PROTO))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(PROTO)"; \
+	elif [ -n "$(CONNECT_PROTO)" ]; then \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(CONNECT_PROTO)"; \
 	else \
 		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect; \
 	fi
@@ -274,7 +284,7 @@ help:
 	@echo "    make servers            List locations (TYPE=fav|static, PRO=true|false, FILTER=US)"
 	@echo "    make servers-ping       List servers with live ping (PRO=true|false, FILTER=US, AVAILABLE=true, SORT=ping|name)"
 	@echo "    make status             Show Windscribe status"
-	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=wireguard:443, STATIC=Dallas)"
+	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=udp:54783 [default: WINDSCRIBE_PROTOCOL], STATIC=Dallas)"
 	@echo "    make disconnect         Disconnect VPN"
 	@echo "    make firewall           Toggle firewall (STATE=on|off)"
 	@echo "    make protocols          List all supported protocols and their ports"
