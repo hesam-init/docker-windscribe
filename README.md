@@ -57,6 +57,15 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 | `WINDSCRIBE_PROXY_PORT` | `1080` | Proxy port (`1024`–`65535`), published to the host |
 | `WINDSCRIBE_PROXY_WHILE_CONNECTED` | `true` | Expose proxy only while the VPN tunnel is active |
 
+### Multi-Protocol Proxy Sidecar (`gogost/gost:3`)
+
+Runs alongside the built-in gateway on the Compose bridge network using `auto://`, serving **HTTP**, **SOCKS4**, and **SOCKS5** on a single port while forwarding through Windscribe's SOCKS5 gateway.
+
+| Variable | Default | Description |
+|---|---|---|
+| `GOST_VERSION` | `3` | `gogost/gost` image tag (prefixed with `DOCKER_REGISTRY` when set) |
+| `GOST_PROXY_PORT` | `3080` | Host port mapped to the GOST `auto://` proxy sidecar (HTTP/SOCKS4/SOCKS5) |
+
 ---
 
 ## Interactive CAPTCHA & Session Persistence
@@ -90,6 +99,16 @@ With `WINDSCRIBE_PROXY_MODE=HTTP`:
 ```bash
 curl --proxy http://127.0.0.1:1080 https://api.ipify.org
 ```
+
+With the `proxy` (`windscribe-proxy`) sidecar running (`auto://`), a single port accepts HTTP, SOCKS4, and SOCKS5:
+
+```bash
+curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org   # Built-in gateway
+curl --proxy http://127.0.0.1:3080 https://api.ipify.org      # GOST auto:// (HTTP)
+curl --proxy socks5h://127.0.0.1:3080 https://api.ipify.org   # GOST auto:// (SOCKS5)
+```
+
+Because `windscribe-proxy` forwards to `socks5://windscribe:1080` over the Compose bridge network, it stays fail-closed when `WINDSCRIBE_PROXY_WHILE_CONNECTED=true` (no traffic leaks if the VPN disconnects) and passes hostnames upstream for remote DNS resolution.
 
 ### 2. Sharing the Tunnel with Another Container
 
@@ -129,7 +148,7 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 | `make firewall STATE=on\|off` | Enable or disable Windscribe firewall |
 | `make protocols` | List all supported VPN protocols and their available ports |
 | `make ports [PROTO=wireguard]` | List supported ports for a protocol |
-| `make ip` / `make test-proxy` | Check container external IP or test the host-exposed proxy |
+| `make ip` / `make test-proxy` / `make test-gost` | Check container external IP or test the built-in (`1080`) / GOST `auto://` (`3080`) proxy ports |
 | `make ip-rotate` / `make ip-fav` / `make ip-unfav IP=...` | Rotate or pin/unpin VPN IP (Pro) |
 | `make amneziawg` / `make keylimit MODE=keep\|delete` | List AmneziaWG presets / set WireGuard key limit policy |
 | `make cli CMD="..."` | Run any arbitrary `windscribe-cli` command |

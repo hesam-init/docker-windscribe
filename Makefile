@@ -17,6 +17,7 @@ WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8
 WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
 WINDSCRIBE_PROXY_MODE ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_MODE)),SOCKS)
 WINDSCRIBE_PROXY_PORT ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_PORT)),1080)
+GOST_PROXY_PORT       ?= $(or $(strip $(call env_val,GOST_PROXY_PORT)),3080)
 WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
 
 export DEBIAN_VERSION DOCKER_REGISTRY APT_REGISTRY WINDSCRIBE_VERSION WINDSCRIBE_ARCH
@@ -69,7 +70,7 @@ endif
 .PHONY: all build build-no-cache clean up down restart logs ps config \
         login logout clear-data servers servers-ping status connect disconnect \
         firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
-        test-proxy cli shell help
+        test-proxy test-gost cli shell help
 
 all: build
 
@@ -259,6 +260,12 @@ test-proxy:
 	echo "Testing proxy $$proxy_url..."; \
 	curl -fsS --max-time 10 --proxy "$$proxy_url" https://api.ipify.org; echo ""
 
+test-gost:
+	@echo "Testing GOST HTTP proxy http://$(HOST):$(GOST_PROXY_PORT)..."; \
+	curl -fsS --max-time 10 --proxy "http://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""; \
+	echo "Testing GOST SOCKS5 proxy socks5h://$(HOST):$(GOST_PROXY_PORT)..."; \
+	curl -fsS --max-time 10 --proxy "socks5h://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""
+
 cli:
 	@test -n "$(strip $(CMD))" || { echo "Usage: make cli CMD=\"status\""; exit 1; }
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec $(CMD)
@@ -294,5 +301,6 @@ help:
 	@echo "    make amneziawg          List AmneziaWG censorship presets"
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
 	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
+	@echo "    make test-gost          Test GOST auto proxy (HOST=127.0.0.1, port $(GOST_PROXY_PORT) HTTP/SOCKS5)"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
 	@echo "    make shell              Open shell in container (SHELL_USER=windscribe|root)"

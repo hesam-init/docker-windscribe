@@ -13,6 +13,26 @@ services:
     ports:
       - "${WINDSCRIBE_PROXY_PORT:-1080}:${WINDSCRIBE_PROXY_PORT:-1080}"
 
+  windscribe-gost-proxy:
+    image: ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}gogost/gost:${GOST_VERSION:-3}
+    container_name: windscribe-proxy
+    restart: unless-stopped
+    depends_on:
+      windscribe:
+        condition: service_healthy
+    command:
+      - -L
+      - auto://:3080
+      - -F
+      - socks5://windscribe:${WINDSCRIBE_PROXY_PORT:-1080}
+    ports:
+      - "${GOST_PROXY_PORT:-3080}:3080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "1"
+
   # Example: route another container's traffic directly through Windscribe
   # app:
   #   image: curlimages/curl:latest
