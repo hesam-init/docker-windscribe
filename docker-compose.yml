@@ -17,6 +17,8 @@ services:
     image: ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}gogost/gost:${GOST_VERSION:-3}
     container_name: windscribe-proxy
     restart: unless-stopped
+    environment:
+      GOST_LOGGER_LEVEL: error
     depends_on:
       windscribe:
         condition: service_healthy
