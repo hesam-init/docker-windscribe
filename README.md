@@ -59,12 +59,13 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 
 ### Multi-Protocol Proxy Sidecar (`gogost/gost:3`)
 
-Runs alongside the built-in gateway on the Compose bridge network using `auto://`, serving **HTTP**, **SOCKS4**, and **SOCKS5** on a single port while forwarding through Windscribe's SOCKS5 gateway.
+GOST shares Windscribe's network namespace and serves **HTTP**, **SOCKS4**, and **SOCKS5** on a single port using `auto://`. It uses the VPN tunnel directly, so Windscribe's built-in proxy connection limit does not apply to GOST.
 
 | Variable | Default | Description |
 |---|---|---|
 | `GOST_VERSION` | `3` | `gogost/gost` image tag (prefixed with `DOCKER_REGISTRY` when set) |
 | `GOST_PROXY_PORT` | `3080` | Host port mapped to the GOST `auto://` proxy sidecar (HTTP/SOCKS4/SOCKS5) |
+| `GOST_DNS_RESOLVER` | `10.255.255.1` | Resolver GOST reaches through the VPN tunnel |
 
 ---
 
@@ -108,7 +109,7 @@ curl --proxy http://127.0.0.1:3080 https://api.ipify.org      # GOST auto:// (HT
 curl --proxy socks5h://127.0.0.1:3080 https://api.ipify.org   # GOST auto:// (SOCKS5)
 ```
 
-Because `windscribe-proxy` forwards to `socks5://windscribe:1080` over the Compose bridge network, it stays fail-closed when `WINDSCRIBE_PROXY_WHILE_CONNECTED=true` (no traffic leaks if the VPN disconnects) and passes hostnames upstream for remote DNS resolution.
+GOST resolves hostnames through the VPN. Its kill switch allows outbound connections only through Windscribe's tunnel interfaces and allows replies to incoming proxy clients. If the tunnel goes down, the proxy port can still accept connections, but requests fail. This protection applies regardless of `WINDSCRIBE_FIREWALL` and `WINDSCRIBE_PROXY_WHILE_CONNECTED`.
 
 ### 2. Sharing the Tunnel with Another Container
 

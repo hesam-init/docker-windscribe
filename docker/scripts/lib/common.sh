@@ -295,6 +295,41 @@ setup_lan_routes() {
 	fi
 }
 
+# Protect GOST independently of the Windscribe app's firewall setting.
+setup_gost_kill_switch() {
+	local port=${GOST_PROXY_PORT:-}
+	[[ -n $port ]] || return 0
+
+	if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
+		err "Invalid GOST_PROXY_PORT='$port' (expected integer 1-65535)"
+		return 1
+	fi
+	if [[ $(ws_uid) == 65532 ]]; then
+		err "UID 65532 is reserved for the GOST kill switch; choose a different PUID"
+		return 1
+	fi
+
+	# Allow client replies and VPN traffic. OpenVPN's kernel offload can
+	# retain GOST's UID on encapsulated packets carrying OpenVPN's socket mark.
+	# Check before Docker's DNS DNAT so GOST cannot use the embedded resolver.
+	nft -f - <<EOF
+destroy table inet gost_kill_switch
+table inet gost_kill_switch {
+    chain output {
+        type filter hook output priority -110; policy accept;
+        meta skuid 65532 tcp sport $port ct direction reply return
+        meta skuid 65532 oifname "tun*" return
+        meta skuid 65532 oifname "utun420" return
+        meta skuid 65532 meta mark 0x4f56 return
+        meta skuid 65532 counter reject
+    }
+}
+EOF
+	# Signal readiness in this network namespace, including after a Docker restart.
+	ip -4 addr replace 127.127.0.1/32 dev lo
+	log "Installed GOST kill switch (port $port)"
+}
+
 apply_vpn_preferences() {
 	local fw=${WINDSCRIBE_FIREWALL:-}
 	[[ -n $fw ]] || return 0
