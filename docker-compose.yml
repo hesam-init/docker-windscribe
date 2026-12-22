@@ -47,11 +47,3 @@ services:
       options:
         max-size: "2m"
         max-file: "1"
-
-  # Example: route another container's traffic directly through Windscribe
-  # app:
-  #   image: curlimages/curl:latest
-  #   network_mode: "service:windscribe"
-  #   depends_on:
-  #     windscribe:
-  #       condition: service_healthy
