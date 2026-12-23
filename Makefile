@@ -1,52 +1,26 @@
-# Builds the Windscribe CLI image with plain `docker build` and manages the container & CLI.
-# `docker compose build` is not used: Compose builds through bake, which refuses `network: host`
-# unless explicitly allowed.
-#
-# Run `make help` for the full list of commands and options.
+# Thin Make wrapper around scripts/windscribe.sh.
+# Every target can also be run directly via `scripts/windscribe.sh --<command> [flags]`.
+# Run `make help` or `scripts/windscribe.sh --help` for the full list of commands and options.
 
-export PWD := $(CURDIR)
+WINDSCRIBE_SH := $(CURDIR)/scripts/windscribe.sh
 
-# Safely read individual non-secret keys from .env without `include` so passwords
-# containing `#` or `$` are never interpreted by GNU Make.
-env_val = $(shell [ -f .env ] && awk -F= -v k="$(1)" '$$1==k {sub(/^[^=]*=/,""); sub(/\r$$/,""); print; exit}' .env)
+# Profile & service selectors (matching docker-vpn-socks conventions).
+P ?=
+S ?=
+ifeq ($(origin SERVICE),command line)
+TARGET_SVC := $(strip $(SERVICE))
+else
+TARGET_SVC := $(strip $(S))
+endif
 
-DEBIAN_VERSION        ?= $(or $(strip $(call env_val,DEBIAN_VERSION)),trixie-slim)
-DOCKER_REGISTRY       ?= $(strip $(call env_val,DOCKER_REGISTRY))
-APT_REGISTRY          ?= $(strip $(call env_val,APT_REGISTRY))
-WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8)
-WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
-WINDSCRIBE_PROXY_MODE ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_MODE)),SOCKS)
-WINDSCRIBE_PROXY_PORT ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_PORT)),1080)
-GOST_PROXY_PORT       ?= $(or $(strip $(call env_val,GOST_PROXY_PORT)),3080)
-WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
-
-export DEBIAN_VERSION DOCKER_REGISTRY APT_REGISTRY WINDSCRIBE_VERSION WINDSCRIBE_ARCH
-
-ARGS ?=
-IMAGE := windscribe-cli:latest
-DOCKER_DIR := docker
-DOCKER_BUILD := docker build --network host \
-	--build-arg DEBIAN_VERSION="$(DEBIAN_VERSION)" \
-	--build-arg DOCKER_REGISTRY="$(DOCKER_REGISTRY)" \
-	--build-arg APT_REGISTRY="$(APT_REGISTRY)" \
-	--build-arg WINDSCRIBE_VERSION="$(WINDSCRIBE_VERSION)" \
-	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" $(ARGS)
-
-COMPOSE_BIN ?= $(shell docker compose version >/dev/null 2>&1 && echo 'docker compose' || echo docker-compose)
-COMPOSE_PROJECT ?= docker-windscribe
-COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f docker-compose.yml
-SERVICE ?= windscribe
-EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
+COMMON_FLAGS := $(if $(strip $(P)),--profile "$(strip $(P))",) \
+                $(if $(TARGET_SVC),--service "$(TARGET_SVC)",)
 
 # Optional arguments for CLI targets
+ARGS ?=
 LOC ?=
 PROTO ?=
 STATIC ?=
-ifeq ($(origin PROTO),command line)
-CONNECT_PROTO := $(strip $(PROTO))
-else
-CONNECT_PROTO := $(or $(strip $(PROTO)),$(strip $(WINDSCRIBE_PROTOCOL)))
-endif
 TYPE ?=
 FILTER ?=
 PRO ?=
@@ -67,7 +41,9 @@ else
 SHELL_USER ?= windscribe
 endif
 
-.PHONY: all build build-no-cache clean up down restart logs ps config \
+CONNECT_PROTO_FLAG := $(if $(filter command line,$(origin PROTO)),--proto "$(strip $(PROTO))",$(if $(strip $(PROTO)),--proto "$(strip $(PROTO))",))
+
+.PHONY: all build build-no-cache clean up stop down restart logs ps config profiles \
         login logout clear-data servers servers-ping status connect disconnect \
         firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
         test-proxy test-gost cli shell help
@@ -75,232 +51,146 @@ endif
 all: build
 
 build:
-	$(DOCKER_BUILD) -f $(DOCKER_DIR)/Dockerfile -t $(IMAGE) $(CURDIR)/$(DOCKER_DIR)
+	@$(WINDSCRIBE_SH) --build $(if $(strip $(ARGS)),--args "$(ARGS)",)
 
 build-no-cache:
-	$(MAKE) build ARGS="$(ARGS) --no-cache"
+	@$(WINDSCRIBE_SH) --build-no-cache $(if $(strip $(ARGS)),--args "$(ARGS)",)
 
-# Fails for an image that a container still uses; `make down` first
 clean:
-	docker image rm $(IMAGE)
+	@$(WINDSCRIBE_SH) --clean
 
 up:
-	mkdir -p data
-	$(COMPOSE) up -d
+	@$(WINDSCRIBE_SH) --up $(COMMON_FLAGS)
+
+stop:
+	@$(WINDSCRIBE_SH) --stop $(COMMON_FLAGS)
 
 down:
-	$(COMPOSE) down
+	@$(WINDSCRIBE_SH) --down $(COMMON_FLAGS)
 
 restart:
-	$(COMPOSE) restart
+	@$(WINDSCRIBE_SH) --restart $(COMMON_FLAGS)
 
 logs:
-	$(COMPOSE) logs -f
+	@$(WINDSCRIBE_SH) --logs $(COMMON_FLAGS)
 
 ps:
-	$(COMPOSE) ps
+	@$(WINDSCRIBE_SH) --ps $(COMMON_FLAGS)
 
 config:
-	$(COMPOSE) config
+	@$(WINDSCRIBE_SH) --config $(COMMON_FLAGS)
 
-# Interactive login: uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set,
-# prompts otherwise, and renders ASCII CAPTCHA / 2FA prompts in the terminal.
-# Works whether the container is already running (`exec`) or stopped (`run --rm`).
+profiles:
+	@$(WINDSCRIBE_SH) --profiles
+
 login:
-	@mkdir -p data
-	@cid=$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null); \
-	if [ -n "$$cid" ] && [ "$$(docker inspect -f '{{.State.Running}}' "$$cid" 2>/dev/null)" = "true" ]; then \
-		$(COMPOSE) exec -it $(SERVICE) /usr/local/bin/windscribe-login; \
-	else \
-		$(COMPOSE) run --rm --no-deps -it $(SERVICE) /usr/local/bin/windscribe-login --standalone; \
-	fi
+	@$(WINDSCRIBE_SH) --login
 
-# Disconnect + logout. Pass FIREWALL=on to keep the firewall enabled after logout.
 logout:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec logout $(FIREWALL)
+	@$(WINDSCRIBE_SH) --logout $(COMMON_FLAGS) $(if $(strip $(FIREWALL)),--firewall "$(strip $(FIREWALL))",)
 
-# Log out (best effort), stop container, and wipe all persisted credentials/config/data.
 clear-data:
-	-@if [ -n "$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null)" ]; then \
-		$(COMPOSE) exec -T $(SERVICE) /usr/local/bin/windscribe-exec logout >/dev/null 2>&1 || true; \
-		$(COMPOSE) down; \
-	fi
-	@if [ -d data ]; then \
-		find data -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
-			docker run --rm -v "$(CURDIR)/data:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
-			true; \
-	fi
-	@echo "Windscribe data cleared. Run 'make up' and 'make login' to sign in again."
+	@$(WINDSCRIBE_SH) --clear-data
 
-# List Windscribe servers. Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>
 servers:
-	@pro=$$(printf '%s' "$(strip $(PRO))" | tr '[:upper:]' '[:lower:]'); \
-	case "$$pro" in \
-		""|all) pro="all" ;; \
-		yes|true|1|on|only) pro="only" ;; \
-		no|false|0|off|free|none) pro="no" ;; \
-		*) echo "Invalid PRO='$(strip $(PRO))' (expected true|false|all)" >&2; exit 1 ;; \
-	esac; \
-	out=$$($(COMPOSE) exec -T $(SERVICE) /usr/local/bin/windscribe-exec locations $(TYPE)) || exit $$?; \
-	if [ "$$pro" = "only" ]; then \
-		out=$$(printf '%s\n' "$$out" | grep -F '(Pro)' || true); \
-	elif [ "$$pro" = "no" ]; then \
-		out=$$(printf '%s\n' "$$out" | grep -Fv '(Pro)' || true); \
-	fi; \
-	if [ -n "$(strip $(FILTER))" ]; then \
-		out=$$(printf '%s\n' "$$out" | grep -i -- "$(FILTER)" || true); \
-	fi; \
-	[ -n "$$out" ] && printf '%s\n' "$$out" || true
+	@$(WINDSCRIBE_SH) --servers $(COMMON_FLAGS) \
+		$(if $(strip $(TYPE)),--type "$(strip $(TYPE))",) \
+		$(if $(strip $(PRO)),--pro "$(strip $(PRO))",) \
+		$(if $(strip $(FILTER)),--filter "$(strip $(FILTER))",)
 
-# List Windscribe servers with live ping latency (measured from host for direct RTT).
-# Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>, AVAILABLE=true, SORT=ping|name, COUNT=2, TIMEOUT=2
 servers-ping:
-	@avail=$$(printf '%s' "$(strip $(AVAILABLE))" | tr '[:upper:]' '[:lower:]'); \
-	avail_flag=""; \
-	case "$$avail" in \
-		""|false|0|no|off) ;; \
-		true|1|yes|on) avail_flag="--available" ;; \
-		*) echo "Invalid AVAILABLE='$(strip $(AVAILABLE))' (expected true|false)" >&2; exit 1 ;; \
-	esac; \
-	python3 scripts/windscribe-servers-ping.py \
-		--conf "$(CURDIR)/data/.config/Windscribe/Windscribe2.conf" \
-		--compose-cmd "$(COMPOSE)" \
-		--service "$(SERVICE)" \
+	@$(WINDSCRIBE_SH) --servers-ping $(COMMON_FLAGS) \
 		$(if $(strip $(TYPE)),--type "$(strip $(TYPE))",) \
 		$(if $(strip $(PRO)),--pro "$(strip $(PRO))",) \
 		$(if $(strip $(FILTER)),--filter "$(strip $(FILTER))",) \
-		$$avail_flag \
-		--sort "$(SORT)" \
-		--count "$(COUNT)" \
-		--timeout "$(TIMEOUT)" \
-		--workers "$(WORKERS)"
+		$(if $(strip $(AVAILABLE)),--available "$(strip $(AVAILABLE))",) \
+		--sort "$(SORT)" --count "$(COUNT)" --timeout "$(TIMEOUT)" --workers "$(WORKERS)"
 
 status:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec status
+	@$(WINDSCRIBE_SH) --status $(COMMON_FLAGS)
 
-# Connect VPN (defaults protocol to WINDSCRIBE_PROTOCOL from .env unless PROTO= is passed).
-# Examples:
-#   make connect
-#   make connect LOC=best
-#   make connect LOC="New York" PROTO=wireguard:443
-#   make connect PROTO=
-#   make connect STATIC="Dallas"
 connect:
-	@if [ -n "$(strip $(STATIC))" ] && [ -n "$(CONNECT_PROTO)" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect static "$(STATIC)" "$(CONNECT_PROTO)"; \
-	elif [ -n "$(strip $(STATIC))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect static "$(STATIC)"; \
-	elif [ -n "$(strip $(LOC))" ] && [ -n "$(CONNECT_PROTO)" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)" "$(CONNECT_PROTO)"; \
-	elif [ -n "$(strip $(LOC))" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(LOC)"; \
-	elif [ -n "$(CONNECT_PROTO)" ]; then \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect "$(CONNECT_PROTO)"; \
-	else \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec connect; \
-	fi
+	@$(WINDSCRIBE_SH) --connect $(COMMON_FLAGS) \
+		$(if $(strip $(STATIC)),--static "$(strip $(STATIC))",) \
+		$(if $(strip $(LOC)),--loc "$(strip $(LOC))",) \
+		$(CONNECT_PROTO_FLAG)
 
 disconnect:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec disconnect
+	@$(WINDSCRIBE_SH) --disconnect $(COMMON_FLAGS)
 
 firewall:
-	@if [ -z "$(strip $(STATE))" ]; then \
-		echo "Usage: make firewall STATE=on|off"; \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec status | grep -i '^Firewall:' || true; \
-	else \
-		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec firewall "$(STATE)"; \
-	fi
+	@$(WINDSCRIBE_SH) --firewall $(COMMON_FLAGS) $(if $(strip $(STATE)),--state "$(strip $(STATE))",)
 
-# List all supported VPN protocols and their available ports.
 protocols:
-	@$(COMPOSE) exec -T $(SERVICE) sh -c \
-	'protos=$$(/usr/local/bin/windscribe-exec ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
-	'[ -n "$$protos" ] || protos="wireguard udp tcp stealth wstunnel"; '\
-	'header=0; '\
-	'for p in $$protos; do '\
-	'  ports=$$(/usr/local/bin/windscribe-exec ports "$$p" 2>&1) || { printf "%s\n" "$$ports" >&2; exit 1; }; '\
-	'  if [ "$$header" -eq 0 ]; then '\
-	'    printf "%-10s  %s\n" "PROTOCOL" "PORTS"; '\
-	'    printf "%-10s  %s\n" "----------" "------------------------------------------------------------"; '\
-	'    header=1; '\
-	'  fi; '\
-	'  printf "%-10s  %s\n" "$$p" "$$ports"; '\
-	'done'
+	@$(WINDSCRIBE_SH) --protocols $(COMMON_FLAGS)
 
 ports:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ports $(or $(strip $(PROTO)),wireguard)
+	@$(WINDSCRIBE_SH) --ports $(COMMON_FLAGS) $(if $(strip $(PROTO)),--proto "$(strip $(PROTO))",)
 
 ip:
-	@$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) curl -fsS --max-time 10 https://api.ipify.org; echo ""
+	@$(WINDSCRIBE_SH) --ip $(COMMON_FLAGS)
 
 ip-rotate:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip rotate
+	@$(WINDSCRIBE_SH) --ip-rotate $(COMMON_FLAGS)
 
 ip-fav:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip fav
+	@$(WINDSCRIBE_SH) --ip-fav $(COMMON_FLAGS)
 
 ip-unfav:
-	@test -n "$(strip $(IP))" || { echo "Usage: make ip-unfav IP=1.2.3.4"; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec ip unfav "$(IP)"
+	@$(WINDSCRIBE_SH) --ip-unfav $(COMMON_FLAGS) $(if $(strip $(IP)),--ip-addr "$(strip $(IP))",)
 
 amneziawg:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec amneziawg
+	@$(WINDSCRIBE_SH) --amneziawg $(COMMON_FLAGS)
 
 keylimit:
-	@test -n "$(strip $(MODE))" || { echo "Usage: make keylimit MODE=keep|delete"; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec keylimit "$(MODE)"
+	@$(WINDSCRIBE_SH) --keylimit $(COMMON_FLAGS) $(if $(strip $(MODE)),--mode "$(strip $(MODE))",)
 
 test-proxy:
-	@mode=$$(printf '%s' "$(WINDSCRIBE_PROXY_MODE)" | tr '[:lower:]' '[:upper:]'); \
-	if [ "$$mode" = "HTTP" ]; then \
-		proxy_url="http://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
-	else \
-		proxy_url="socks5h://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
-	fi; \
-	echo "Testing proxy $$proxy_url..."; \
-	curl -fsS --max-time 10 --proxy "$$proxy_url" https://api.ipify.org; echo ""
+	@$(WINDSCRIBE_SH) --test-proxy $(COMMON_FLAGS) --host "$(HOST)"
 
 test-gost:
-	@echo "Testing GOST HTTP proxy http://$(HOST):$(GOST_PROXY_PORT)..."; \
-	curl -fsS --max-time 10 --proxy "http://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""; \
-	echo "Testing GOST SOCKS5 proxy socks5h://$(HOST):$(GOST_PROXY_PORT)..."; \
-	curl -fsS --max-time 10 --proxy "socks5h://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""
+	@$(WINDSCRIBE_SH) --test-gost --host "$(HOST)"
 
 cli:
-	@test -n "$(strip $(CMD))" || { echo "Usage: make cli CMD=\"status\""; exit 1; }
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec $(CMD)
+	@$(WINDSCRIBE_SH) --cli $(COMMON_FLAGS) $(if $(strip $(CMD)),--cmd "$(CMD)",)
 
 shell:
-	$(COMPOSE) exec -it $(SERVICE) gosu $(SHELL_USER) /bin/bash
+	@$(WINDSCRIBE_SH) --shell $(COMMON_FLAGS) --user "$(SHELL_USER)"
 
 help:
-	@echo "docker-windscribe commands:"
-	@echo "  Build & lifecycle:"
-	@echo "    make build              Build $(IMAGE) (DEBIAN_VERSION=$(DEBIAN_VERSION), WINDSCRIBE_VERSION=$(WINDSCRIBE_VERSION))"
-	@echo "    make build-no-cache     Rebuild ignoring Docker cache"
-	@echo "    make clean              Remove $(IMAGE)"
-	@echo "    make up / down / restart"
-	@echo "    make logs / ps / config"
+	@echo "docker-windscribe commands (also available directly via scripts/windscribe.sh --<command>):"
+	@echo "  Profile & service selectors:"
+	@echo "    P=<profiles>            Comma- or space-separated profiles (default: default; e.g. P=multi, P=\"ch de\", P=default)"
+	@echo "    S=<service>             Target a specific service (e.g. S=windscribe-ch, S=windscribe)"
 	@echo ""
-	@echo "  Auth & data:"
-	@echo "    make login              Interactive login (works with or without running container; supports CAPTCHA & 2FA)"
-	@echo "    make logout             Log out (optional: FIREWALL=on)"
-	@echo "    make clear-data         Log out, stop container, and wipe ./data credentials & config"
+	@echo "  Build & lifecycle:"
+	@echo "    make build              Build windscribe-cli:latest using .env mirrors & version"
+	@echo "    make build-no-cache     Rebuild ignoring Docker cache"
+	@echo "    make clean              Remove windscribe-cli:latest"
+	@echo "    make up / stop / down / restart  [P=...] [S=...]"
+	@echo "    make logs / ps / config / profiles  [P=...] [S=...]"
+	@echo ""
+	@echo "  Auth & data (shared across all profiles via ./data):"
+	@echo "    make login              Interactive login into shared ./data (supports CAPTCHA & 2FA)"
+	@echo "    make logout             Log out (optional: FIREWALL=on, S=<service>)"
+	@echo "    make clear-data         Log out, stop all profiles, and wipe ./data credentials & config"
 	@echo ""
 	@echo "  VPN & proxy operations:"
 	@echo "    make servers            List locations (TYPE=fav|static, PRO=true|false, FILTER=US)"
 	@echo "    make servers-ping       List servers with live ping (PRO=true|false, FILTER=US, AVAILABLE=true, SORT=ping|name)"
-	@echo "    make status             Show Windscribe status"
-	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=udp:54783 [default: WINDSCRIBE_PROTOCOL], STATIC=Dallas)"
-	@echo "    make disconnect         Disconnect VPN"
-	@echo "    make firewall           Toggle firewall (STATE=on|off)"
-	@echo "    make protocols          List all supported protocols and their ports"
+	@echo "    make status             Show status for all running Windscribe containers (or S=<service>)"
+	@echo "    make connect            Connect (LOC=best|\"New York\", PROTO=udp:54783 [default: WINDSCRIBE_PROTOCOL], STATIC=Dallas, S=<service>)"
+	@echo "    make disconnect         Disconnect VPN [S=<service>]"
+	@echo "    make firewall           Toggle firewall (STATE=on|off, S=<service>)"
+	@echo "    make protocols          List all supported VPN protocols and their available ports"
 	@echo "    make ports              List protocol ports (PROTO=wireguard|stealth|...)"
-	@echo "    make ip                 Show external IP from inside container"
-	@echo "    make ip-rotate / ip-fav / ip-unfav IP=..."
+	@echo "    make ip                 Show external IP for all running Windscribe containers (or S=<service>)"
+	@echo "    make ip-rotate / ip-fav / ip-unfav IP=...  [S=<service>]"
 	@echo "    make amneziawg          List AmneziaWG censorship presets"
-	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
-	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
-	@echo "    make test-gost          Test GOST auto proxy (HOST=127.0.0.1, port $(GOST_PROXY_PORT) HTTP/SOCKS5)"
-	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
-	@echo "    make shell              Open shell in container (SHELL_USER=windscribe|root)"
+	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete, S=<service>)"
+	@echo "    make test-proxy         Test exposed built-in proxy for all running Windscribe containers (HOST=127.0.0.1, S=<service>)"
+	@echo "    make test-gost          Test GOST auto proxy (HOST=127.0.0.1)"
+	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand [S=<service>]"
+	@echo "    make shell              Open shell in container (SHELL_USER=windscribe|root, S=<service>)"
+	@echo ""
+	@echo "  Direct script usage: scripts/windscribe.sh --help"

@@ -32,42 +32,66 @@ x-healthcheck-windscribe: &healthcheck-windscribe
   retries: 3
   start_period: 25s
 
+# ─────────────────────────────────────────────
+# Shared Windscribe template presets
+# ─────────────────────────────────────────────
+x-windscribe-env: &windscribe-env
+  TZ: ${TZ:-Asia/Tehran}
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  WINDSCRIBE_AUTO_CONNECT: ${WINDSCRIBE_AUTO_CONNECT:-true}
+  WINDSCRIBE_LOCATION: ${WINDSCRIBE_LOCATION:-}
+  WINDSCRIBE_PROTOCOL: ${WINDSCRIBE_PROTOCOL:-}
+  WINDSCRIBE_FIREWALL: ${WINDSCRIBE_FIREWALL:-off}
+  WINDSCRIBE_LAN_BYPASS: ${WINDSCRIBE_LAN_BYPASS:-true}
+  WINDSCRIBE_LAN_SUBNETS: ${WINDSCRIBE_LAN_SUBNETS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  WINDSCRIBE_PROXY_ENABLED: ${WINDSCRIBE_PROXY_ENABLED:-true}
+  WINDSCRIBE_PROXY_MODE: ${WINDSCRIBE_PROXY_MODE:-SOCKS}
+  WINDSCRIBE_PROXY_PORT: ${WINDSCRIBE_PROXY_PORT:-1080}
+  WINDSCRIBE_PROXY_WHILE_CONNECTED: ${WINDSCRIBE_PROXY_WHILE_CONNECTED:-true}
+  WINDSCRIBE_HEALTHCHECK_REQUIRE_CONNECTED: ${WINDSCRIBE_HEALTHCHECK_REQUIRE_CONNECTED:-false}
+
+x-windscribe-base: &windscribe-base
+  <<: *stop
+  build:
+    context: ${PWD}/docker
+    dockerfile: Dockerfile
+    network: host
+    args:
+      DEBIAN_VERSION: ${DEBIAN_VERSION:-trixie-slim}
+      DOCKER_REGISTRY: ${DOCKER_REGISTRY:-}
+      APT_REGISTRY: ${APT_REGISTRY:-}
+      WINDSCRIBE_VERSION: ${WINDSCRIBE_VERSION:-2.25.8}
+      WINDSCRIBE_ARCH: ${WINDSCRIBE_ARCH:-amd64}
+  image: windscribe-cli:latest
+  logging: *logging-default
+  restart: unless-stopped
+  cap_add:
+    - NET_ADMIN
+  devices:
+    - /dev/net/tun:/dev/net/tun
+  sysctls:
+    - net.ipv4.ip_forward=1
+    - net.ipv4.conf.all.src_valid_mark=1
+  ulimits: *ulimits-default
+  healthcheck: *healthcheck-windscribe
+
 services:
   windscribe-template:
-    <<: *stop
-    build:
-      context: ${PWD}/docker
-      dockerfile: Dockerfile
-      network: host
-      args:
-        DEBIAN_VERSION: ${DEBIAN_VERSION:-trixie-slim}
-        DOCKER_REGISTRY: ${DOCKER_REGISTRY:-}
-        APT_REGISTRY: ${APT_REGISTRY:-}
-        WINDSCRIBE_VERSION: ${WINDSCRIBE_VERSION:-2.25.8}
-        WINDSCRIBE_ARCH: ${WINDSCRIBE_ARCH:-amd64}
-    image: windscribe-cli:latest
-    logging: *logging-default
-    restart: unless-stopped
-    cap_add:
-      - NET_ADMIN
-    devices:
-      - /dev/net/tun:/dev/net/tun
-    sysctls:
-      - net.ipv4.ip_forward=1
-      - net.ipv4.conf.all.src_valid_mark=1
+    <<: *windscribe-base
     environment:
-      - TZ=${TZ:-Asia/Tehran}
-      - PUID=${PUID:-1000}
-      - PGID=${PGID:-1000}
-      - WINDSCRIBE_AUTO_CONNECT=${WINDSCRIBE_AUTO_CONNECT:-true}
-      - WINDSCRIBE_LOCATION=${WINDSCRIBE_LOCATION:-}
-      - WINDSCRIBE_PROTOCOL=${WINDSCRIBE_PROTOCOL:-}
-      - WINDSCRIBE_FIREWALL=${WINDSCRIBE_FIREWALL:-off}
-      - WINDSCRIBE_LAN_BYPASS=${WINDSCRIBE_LAN_BYPASS:-true}
-      - WINDSCRIBE_LAN_SUBNETS=${WINDSCRIBE_LAN_SUBNETS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-      - WINDSCRIBE_PROXY_ENABLED=${WINDSCRIBE_PROXY_ENABLED:-true}
-      - WINDSCRIBE_PROXY_MODE=${WINDSCRIBE_PROXY_MODE:-SOCKS}
-      - WINDSCRIBE_PROXY_PORT=${WINDSCRIBE_PROXY_PORT:-1080}
-      - WINDSCRIBE_PROXY_WHILE_CONNECTED=${WINDSCRIBE_PROXY_WHILE_CONNECTED:-true}
-    ulimits: *ulimits-default
-    healthcheck: *healthcheck-windscribe
+      <<: *windscribe-env
+
+  # Multi-location template: shares auth read-only via /auth, uses Windscribe's
+  # built-in proxy on internal port 1080 (no GOST), and requires an active VPN
+  # connection for Docker healthchecks.
+  windscribe-multi-template:
+    <<: *windscribe-base
+    environment:
+      <<: *windscribe-env
+      WINDSCRIBE_AUTH_SEED_DIR: /auth
+      WINDSCRIBE_AUTO_CONNECT: "true"
+      WINDSCRIBE_PROXY_ENABLED: "true"
+      WINDSCRIBE_PROXY_PORT: "1080"
+      WINDSCRIBE_HEALTHCHECK_REQUIRE_CONNECTED: "true"
+      GOST_PROXY_PORT: ""

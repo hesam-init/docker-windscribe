@@ -1,9 +1,22 @@
+# Multi-location preset: mounts shared ./data read-only as /auth seed and runs
+# Windscribe's built-in proxy on internal port 1080 (no GOST sidecar).
+# Each service sets its own host port, profiles, and WINDSCRIBE_LOCATION
+# (and may optionally override WINDSCRIBE_PROTOCOL, WINDSCRIBE_PROXY_MODE, etc.).
+x-windscribe-multi: &windscribe-multi
+  extends:
+    file: docker/compose/docker-compose.base.yml
+    service: windscribe-multi-template
+  volumes:
+    - ./data:/auth:ro
+
 services:
+  # ── default / gost (single Windscribe + GOST sidecar; owns writable ./data) ─
   windscribe:
     extends:
       file: docker/compose/docker-compose.base.yml
       service: windscribe-template
     container_name: windscribe
+    profiles: ["default", "gost"]
     env_file:
       - path: .env
         required: false
@@ -19,6 +32,7 @@ services:
   windscribe-gost-proxy:
     image: ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}gogost/gost:${GOST_VERSION:-3}
     container_name: windscribe-proxy
+    profiles: ["default", "gost"]
     restart: unless-stopped
     network_mode: "service:windscribe"
     user: "65532:65532"
@@ -47,3 +61,32 @@ services:
       options:
         max-size: "2m"
         max-file: "1"
+
+  # ── multi-location built-in proxy (ports 1081-1085; 1080 reserved for default; no GOST) ─
+  windscribe-ch:
+    <<: *windscribe-multi
+    profiles: ["ch", "multi", "all"]
+    ports: ["1081:1080"]
+    environment:
+      WINDSCRIBE_LOCATION: Lindenhof
+
+  windscribe-de:
+    <<: *windscribe-multi
+    profiles: ["de", "multi", "all"]
+    ports: ["1082:1080"]
+    environment:
+      WINDSCRIBE_LOCATION: Frankfurt
+
+  windscribe-nl:
+    <<: *windscribe-multi
+    profiles: ["nl", "multi", "all"]
+    ports: ["1083:1080"]
+    environment:
+      WINDSCRIBE_LOCATION: Tulip
+
+  windscribe-us:
+    <<: *windscribe-multi
+    profiles: ["us", "multi", "all"]
+    ports: ["1084:1080"]
+    environment:
+      WINDSCRIBE_LOCATION: "New York"

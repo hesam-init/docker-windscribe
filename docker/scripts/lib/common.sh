@@ -412,6 +412,78 @@ setup_runtime_user() {
 	chmod 0700 "$rdir"
 }
 
+# Copy shared authentication state from a read-only seed directory (e.g. /auth)
+# into this container's isolated /data directory so multiple containers can share
+# one login without concurrent writes to the same host directory.
+seed_auth_data() {
+	local seed_dir=${WINDSCRIBE_AUTH_SEED_DIR:-}
+	[[ -n $seed_dir ]] || return 0
+
+	if [[ ! -d $seed_dir ]]; then
+		warn "WINDSCRIBE_AUTH_SEED_DIR='${seed_dir}' does not exist; skipping auth seed"
+		return 0
+	fi
+
+	local seed_mid_file="${seed_dir}/.machine-id"
+	local local_mid_file="${WS_HOME}/.machine-id"
+	local seed_ws2="${seed_dir}/.config/Windscribe/Windscribe2.conf"
+	local local_ws2="${WS_CONF_DIR}/Windscribe2.conf"
+	local seed_cli="${seed_dir}/.config/Windscribe/windscribe_cli.conf"
+	local local_cli="${WS_CONF}"
+
+	# Propagate base CLI preferences (DNS, AmneziaWG, etc.) before sync_windscribe_conf
+	# applies this container's environment overrides.
+	if [[ -f $seed_cli ]]; then
+		mkdir -p "$WS_CONF_DIR"
+		cp -f "$seed_cli" "$local_cli"
+	fi
+
+	if [[ ! -s $seed_ws2 ]]; then
+		warn "No authenticated Windscribe session found in ${seed_dir}. Run 'make login' first, then restart this container."
+		chown -R "$(ws_uid):$(ws_gid)" "$WS_HOME"
+		return 0
+	fi
+
+	local seed_auth="" local_auth="" seed_mid="" local_mid=""
+	seed_auth=$(awk -F= '$1 == "authHash" { sub(/^[^=]*=/, ""); gsub(/[[:space:]]+$/, ""); print; exit }' "$seed_ws2" 2>/dev/null || true)
+	if [[ -z $seed_auth ]]; then
+		warn "Auth seed ${seed_ws2} is not logged in (no authHash). Run 'make login' first, then restart this container."
+		chown -R "$(ws_uid):$(ws_gid)" "$WS_HOME"
+		return 0
+	fi
+
+	if [[ -s $local_ws2 ]]; then
+		local_auth=$(awk -F= '$1 == "authHash" { sub(/^[^=]*=/, ""); gsub(/[[:space:]]+$/, ""); print; exit }' "$local_ws2" 2>/dev/null || true)
+	fi
+	if [[ -s $seed_mid_file ]]; then
+		seed_mid=$(tr -d '[:space:]' <"$seed_mid_file")
+	fi
+	if [[ -s $local_mid_file ]]; then
+		local_mid=$(tr -d '[:space:]' <"$local_mid_file")
+	fi
+
+	if [[ ! -s $local_ws2 || $seed_auth != "$local_auth" || ( -n $seed_mid && $seed_mid != "$local_mid" ) ]]; then
+		mkdir -p "$WS_CONF_DIR"
+		if [[ -s $seed_mid_file ]]; then
+			cp -f "$seed_mid_file" "$local_mid_file"
+		fi
+		cp -f "$seed_ws2" "$local_ws2"
+		log "Seeded Windscribe auth state from ${seed_dir} into ${WS_HOME}"
+	else
+		log "Auth seed in ${seed_dir} matches ${WS_HOME}; keeping existing container runtime state"
+	fi
+
+	# Keep Windscribe2.conf's cached proxy port aligned with this container's configured port.
+	local proxy_port=${WINDSCRIBE_PROXY_PORT:-1080}
+	if [[ -f $local_ws2 && $proxy_port =~ ^[0-9]+$ ]] && ((proxy_port >= 1024 && proxy_port <= 65535)); then
+		if grep -q '^httpSocksProxyPort=' "$local_ws2" 2>/dev/null; then
+			ini_set_key "$local_ws2" "General" "httpSocksProxyPort" "$proxy_port"
+		fi
+	fi
+
+	chown -R "$(ws_uid):$(ws_gid)" "$WS_HOME"
+}
+
 ensure_machine_id() {
 	local mid_file="${WS_HOME}/.machine-id"
 	local machine_id=""

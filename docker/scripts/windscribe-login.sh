@@ -5,6 +5,12 @@ set -Eeuo pipefail
 source /usr/local/lib/docker-windscribe/common.sh
 
 main() {
+	if [[ -n ${WINDSCRIBE_AUTH_SEED_DIR:-} ]]; then
+		err "This container uses a read-only shared auth seed (${WINDSCRIBE_AUTH_SEED_DIR}); do not log in inside it directly."
+		err "Run 'make login' on the host to authenticate into shared ./data, then restart this container."
+		exit 1
+	fi
+
 	local standalone=0
 	if [[ ${1:-} == "--standalone" ]] || {
 		! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 &&

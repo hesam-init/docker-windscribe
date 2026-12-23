@@ -1,23 +1,50 @@
 # docker-windscribe
 
-Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Debian Trixie** without `systemd`, with configurable APT/Docker mirrors, persistent login/configuration in `./data`, interactive ASCII CAPTCHA login via `make login`, and Windscribe's built-in HTTP/SOCKS Proxy Gateway.
+Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Debian Trixie** without `systemd`, with configurable APT/Docker mirrors, persistent shared login/configuration in `./data`, interactive ASCII CAPTCHA login via `make login`, single-instance GOST sidecar mode (`default`), and multi-location built-in proxy profiles (`multi`).
 
 ---
 
 ## Quick Start
+
+### Single Location + GOST Sidecar (`default` profile)
 
 ```bash
 cp .env.example .env
 # Edit .env to configure mirrors, version, optional credentials, and proxy settings
 
 make build
-make login          # Works before or after `make up`; uses .env credentials if set, prompts for CAPTCHA / 2FA
-make up
+make login          # Works before or after `make up`; saves shared session to ./data
+make up             # Starts default profile (windscribe + windscribe-gost-proxy)
 make servers        # Browse available locations
 make connect LOC=best
 make status
 make test-proxy     # Verify host traffic exits through the VPN via the proxy port
 ```
+
+### Multi-Location Built-in Proxies (`multi` / per-location profiles, no GOST)
+
+Log in **once** (`make login`), then run as many locations concurrently as you need. Each multi-location container mounts `./data` read-only at `/auth`, seeds its own isolated `/data` on startup, runs Windscribe's built-in proxy on internal port `1080` (no GOST sidecar), and exposes a dedicated host port in `1081`–`1085` (`1080` remains reserved for the `default` profile):
+
+```bash
+make build
+make login                    # Authenticate once into shared ./data
+make up P=multi               # Start all multi-location profiles (ch, de, nl, us)
+# Or pick specific locations:
+make up P="ch de"             # Start only Switzerland (1081) and Germany (1082)
+make ps                       # Healthy only once each VPN tunnel is connected
+make status                   # Shows status for every running Windscribe container
+make test-proxy               # Tests each running container's exposed proxy port
+```
+
+| Service | Profiles | Default Location | Host Port | Mode |
+|---|---|---|---|---|
+| `windscribe` + `windscribe-gost-proxy` | `default`, `gost` | `.env` (`WINDSCRIBE_LOCATION`) | `1080` (built-in), `3080` (GOST) | Single + GOST |
+| `windscribe-ch` | `ch`, `multi`, `all` | `Lindenhof` | `1081` → `1080` | Built-in proxy |
+| `windscribe-de` | `de`, `multi`, `all` | `Frankfurt` | `1082` → `1080` | Built-in proxy |
+| `windscribe-nl` | `nl`, `multi`, `all` | `Tulip` | `1083` → `1080` | Built-in proxy |
+| `windscribe-us` | `us`, `multi`, `all` | `New York` | `1084` → `1080` | Built-in proxy |
+
+Multi-location services inherit `WINDSCRIBE_PROTOCOL`, `WINDSCRIBE_PROXY_MODE`, `WINDSCRIBE_FIREWALL`, `WINDSCRIBE_LAN_BYPASS`, and `WINDSCRIBE_LAN_SUBNETS` from `.env`, and can override any of them per service in `docker-compose.yml`. To add another location, copy one of the `windscribe-*` blocks in `docker-compose.yml` with a new port and `WINDSCRIBE_LOCATION`.
 
 ---
 
@@ -27,6 +54,7 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 
 | Variable | Default | Description |
 |---|---|---|
+| `COMPOSE_PROFILES` | *(unset → `default`)* | Optional default Compose profiles used by `make up` / `make restart` when `P=` is omitted (e.g. `multi` or `ch,de`) |
 | `DEBIAN_VERSION` | `trixie-slim` | Debian base image tag |
 | `DOCKER_REGISTRY` | `docker.arvancloud.ir` | Registry prefix for `debian:<DEBIAN_VERSION>` (empty = Docker Hub) |
 | `APT_REGISTRY` | `http://mirror.arvancloud.ir/debian` | Debian APT mirror root (empty = official `deb.debian.org`) |
@@ -79,7 +107,8 @@ Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as *
   - If the container is stopped, it runs a temporary one-shot container (`docker compose run --rm`) that saves your authenticated session into `./data`.
   - It automatically passes `WINDSCRIBE_USERNAME` / `WINDSCRIBE_PASSWORD` from `.env` if defined (or prompts for them) and lets you solve the ASCII CAPTCHA or 2FA code directly.
 - Auth tokens, CLI preferences, and `.machine-id` persist in `./data`, so container restarts and image rebuilds preserve your session without re-entering CAPTCHAs.
-- Run `make clear-data` anytime to log out, stop the container, and wipe all stored credentials and settings in `./data`.
+- **Shared login across multi-location containers**: Multi-location services mount `./data` read-only at `/auth` (`WINDSCRIBE_AUTH_SEED_DIR=/auth`). On startup each container seeds its own isolated `/data` from `/auth` (refreshing automatically whenever `.machine-id` or `authHash` changes after a fresh `make login`), and copies base `windscribe_cli.conf` preferences before applying container env overrides. This avoids concurrent write/lock conflicts on `./data` while requiring only a single `make login`.
+- Run `make clear-data` anytime to log out, stop all profiles, and wipe all stored credentials and settings in `./data`.
 
 ---
 
@@ -131,26 +160,39 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 
 ---
 
-## Makefile Reference
+## CLI & Makefile Reference
 
-| Command | Description |
-|---|---|
-| `make build` / `make build-no-cache` | Build `windscribe-cli:latest` using `.env` mirrors & version |
-| `make up` / `make down` / `make restart` | Start, stop, or restart the container |
-| `make logs` / `make ps` / `make config` | Follow logs, check container status, or validate Compose config |
-| `make login` | Interactive login (works with container running or stopped; handles `.env` credentials, ASCII CAPTCHA, 2FA) |
-| `make logout [FIREWALL=on]` | Disconnect and log out |
-| `make clear-data` | Log out, stop container, and delete all data in `./data` |
-| `make servers [TYPE=fav\|static] [PRO=true\|false] [FILTER=US]` | List available Windscribe locations (filter Pro / non-Pro with `PRO`) |
-| `make servers-ping [PRO=true\|false] [FILTER=US] [AVAILABLE=true] [SORT=ping\|name]` | List Windscribe servers with live host-side ping latency (fastest first by default) |
-| `make status` | Show current login, connection, protocol, IP, firewall, and data usage |
-| `make connect [LOC=best] [PROTO=wireguard:443]` | Connect to a server (`PROTO` defaults to `WINDSCRIBE_PROTOCOL` from `.env`; `PROTO=` clears it; `STATIC="City"` for static IPs) |
-| `make disconnect` | Disconnect the active VPN tunnel |
-| `make firewall STATE=on\|off` | Enable or disable Windscribe firewall |
-| `make protocols` | List all supported VPN protocols and their available ports |
-| `make ports [PROTO=wireguard]` | List supported ports for a protocol |
-| `make ip` / `make test-proxy` / `make test-gost` | Check container external IP or test the built-in (`1080`) / GOST `auto://` (`3080`) proxy ports |
-| `make ip-rotate` / `make ip-fav` / `make ip-unfav IP=...` | Rotate or pin/unpin VPN IP (Pro) |
-| `make amneziawg` / `make keylimit MODE=keep\|delete` | List AmneziaWG presets / set WireGuard key limit policy |
-| `make cli CMD="..."` | Run any arbitrary `windscribe-cli` command |
-| `make shell [SHELL_USER=windscribe\|root]` | Open an interactive bash shell inside the container |
+All operations live in `scripts/windscribe.sh` and can be invoked either directly with `--<command>` flags or via `Makefile`:
+
+```bash
+scripts/windscribe.sh --test-proxy
+scripts/windscribe.sh --protocols
+scripts/windscribe.sh --up -p multi
+scripts/windscribe.sh --status -s windscribe-ch
+scripts/windscribe.sh --connect --loc "New York" --proto wireguard:443 -s windscribe-us
+scripts/windscribe.sh --help
+```
+
+Pass `P=<profiles>` / `-p <profiles>` (comma- or space-separated, e.g. `multi`, `"ch de"`, `default`) to select Compose profiles, and `S=<service>` / `-s <service>` (e.g. `windscribe-ch`) to target a specific container.
+
+| `Makefile` | `scripts/windscribe.sh` | Description |
+|---|---|---|
+| `make build` / `make build-no-cache` | `--build` / `--build-no-cache` | Build `windscribe-cli:latest` using `.env` mirrors & version |
+| `make up [P=...] [S=...]` / `make stop` / `make down` / `make restart` | `--up` / `--stop` / `--down` / `--restart` | Start, stop, tear down, or restart profile(s)/service(s) (`P`/`-p` defaults to `COMPOSE_PROFILES` or `default`) |
+| `make logs` / `make ps` / `make config` / `make profiles` | `--logs` / `--ps` / `--config` / `--profiles` | Follow logs, list containers, validate Compose config, or list available profiles |
+| `make login` | `--login` | Interactive login into shared `./data` (works with container running or stopped; handles `.env` credentials, ASCII CAPTCHA, 2FA) |
+| `make logout [FIREWALL=on] [S=...]` | `--logout [--firewall on]` | Disconnect and log out |
+| `make clear-data` | `--clear-data` | Log out, stop all profiles, and delete all data in `./data` |
+| `make servers [TYPE=fav\|static] [PRO=true\|false] [FILTER=US]` | `--servers [--type ...] [--pro ...] [--filter ...]` | List available Windscribe locations (filter Pro / non-Pro with `PRO`/`--pro`) |
+| `make servers-ping [PRO=true\|false] [FILTER=US] [AVAILABLE=true] [SORT=ping\|name]` | `--servers-ping [--pro ...] [--filter ...] [--available] [--sort ...]` | List Windscribe servers with live host-side ping latency (fastest first by default) |
+| `make status [S=...]` | `--status [-s ...]` | Show current login, connection, protocol, IP, firewall, and data usage (all running Windscribe containers when `S`/`-s` is omitted) |
+| `make connect [LOC=best] [PROTO=wireguard:443] [S=...]` | `--connect [--loc ...] [--proto ...] [--static ...]` | Connect to a server (`PROTO` defaults to `WINDSCRIBE_PROTOCOL` from `.env`; empty clears it) |
+| `make disconnect [S=...]` | `--disconnect [-s ...]` | Disconnect the active VPN tunnel |
+| `make firewall STATE=on\|off [S=...]` | `--firewall [on\|off]` | Show or toggle Windscribe firewall |
+| `make protocols` | `--protocols` | List all supported VPN protocols and their available ports |
+| `make ports [PROTO=wireguard]` | `--ports [wireguard]` | List supported ports for a protocol |
+| `make ip [S=...]` / `make test-proxy [S=...]` / `make test-gost` | `--ip` / `--test-proxy [--host ...]` / `--test-gost` | Check external IP or test built-in proxy ports (all running Windscribe containers when `S`/`-s` is omitted) / GOST `auto://` (`3080`) |
+| `make ip-rotate [S=...]` / `make ip-fav [S=...]` / `make ip-unfav IP=... [S=...]` | `--ip-rotate` / `--ip-fav` / `--ip-unfav <IP>` | Rotate or pin/unpin VPN IP (Pro) |
+| `make amneziawg` / `make keylimit MODE=keep\|delete [S=...]` | `--amneziawg` / `--keylimit <keep\|delete>` | List AmneziaWG presets / set WireGuard key limit policy |
+| `make cli CMD="..." [S=...]` | `--cli <args...>` | Run any arbitrary `windscribe-cli` command |
+| `make shell [SHELL_USER=windscribe\|root] [S=...]` | `--shell [--user ...]` | Open an interactive bash shell inside the container |

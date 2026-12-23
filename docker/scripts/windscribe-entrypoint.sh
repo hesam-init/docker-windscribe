@@ -23,10 +23,18 @@ handle_startup_auth() {
 		warn "Check 'make status' shortly, or run 'make login' if authentication is needed."
 		;;
 	Error:*)
-		warn "Windscribe session restore failed (${login_state}). Run 'make login' in your terminal to authenticate."
+		if [[ -n ${WINDSCRIBE_AUTH_SEED_DIR:-} ]]; then
+			warn "Windscribe session restore failed (${login_state}). Run 'make login' to refresh shared auth, then restart this container."
+		else
+			warn "Windscribe session restore failed (${login_state}). Run 'make login' in your terminal to authenticate."
+		fi
 		;;
 	*)
-		log "Not logged in. Run 'make login' in your terminal to authenticate."
+		if [[ -n ${WINDSCRIBE_AUTH_SEED_DIR:-} ]]; then
+			warn "Not logged in (using auth seed ${WINDSCRIBE_AUTH_SEED_DIR}). Run 'make login' in your terminal, then restart this container."
+		else
+			log "Not logged in. Run 'make login' in your terminal to authenticate."
+		fi
 		;;
 	esac
 }
@@ -42,6 +50,7 @@ main() {
 
 	ensure_tun_device
 	setup_runtime_user
+	seed_auth_data
 	ensure_machine_id
 	cleanup_stale_runtime
 	setup_gost_kill_switch
