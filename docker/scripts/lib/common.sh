@@ -206,17 +206,28 @@ ini_set_key() {
 
 # Merge managed connection settings into windscribe_cli.conf.
 # Windscribe's built-in proxy gateway is disabled so 3proxy owns the proxy port.
+# When WINDSCRIBE_FIREWALL is on/off, set FirewallMode=Manual so Auto mode does
+# not override it on connect/disconnect (and Always On cannot block off).
 sync_windscribe_conf() {
-	local lan_bypass
+	local lan_bypass fw fw_mode=""
 
 	lan_bypass=$(normalize_bool "${WINDSCRIBE_LAN_BYPASS:-true}")
+	fw=${WINDSCRIBE_FIREWALL:-}
+	fw=${fw,,}
 
 	ini_set_key "$WS_CONF" "Connection" "AllowLANTraffic" "$lan_bypass"
 	ini_set_key "$WS_CONF" "Connection" "Autoconnect" "false"
 	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayEnabled" "false"
 
+	case "$fw" in
+	on | off)
+		fw_mode="Manual"
+		ini_set_key "$WS_CONF" "Connection" "FirewallMode" "$fw_mode"
+		;;
+	esac
+
 	chown -R "$(ws_uid):$(ws_gid)" "$WS_CONF_DIR"
-	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, built-in proxy=false)"
+	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, built-in proxy=false${fw_mode:+, firewall mode=${fw_mode}})"
 }
 
 # Add explicit main-table routes for LAN/RFC1918 subnets via the container's default
