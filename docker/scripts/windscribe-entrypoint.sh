@@ -44,12 +44,13 @@ main() {
 	setup_runtime_user
 	ensure_machine_id
 	cleanup_stale_runtime
-	setup_gost_kill_switch
+	setup_proxy_kill_switch
 	sync_windscribe_conf
 	setup_lan_routes
 
 	start_helper
 	start_engine
+	start_proxy
 	handle_startup_auth
 
 	while true; do
@@ -59,6 +60,10 @@ main() {
 		fi
 		if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
 			err "Windscribe engine (PID ${ENGINE_PID}) exited unexpectedly"
+			exit 1
+		fi
+		if [[ -n $PROXY_PID ]] && ! kill -0 "$PROXY_PID" 2>/dev/null; then
+			err "3proxy (PID ${PROXY_PID}) exited unexpectedly"
 			exit 1
 		fi
 		sleep 2 &

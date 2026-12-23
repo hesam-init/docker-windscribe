@@ -1,6 +1,6 @@
 # docker-windscribe
 
-Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Debian Trixie** without `systemd`, with configurable APT/Docker mirrors, persistent login/configuration in `./data`, interactive ASCII CAPTCHA login via `make login`, and Windscribe's built-in HTTP/SOCKS Proxy Gateway.
+Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Fedora** without `systemd`, with configurable DNF/Docker mirrors, persistent login/configuration in `./data`, interactive ASCII CAPTCHA login via `make login`, and an integrated **3proxy** mixed HTTP/HTTPS + SOCKS4/SOCKS5 proxy on port `1080` with an `nftables` kill switch.
 
 ---
 
@@ -16,7 +16,7 @@ make up
 make servers        # Browse available locations
 make connect LOC=best
 make status
-make test-proxy     # Verify host traffic exits through the VPN via the proxy port
+make test-proxy     # Verify host HTTP & SOCKS5 traffic exits through the VPN via port 1080
 ```
 
 ---
@@ -27,18 +27,18 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 
 | Variable | Default | Description |
 |---|---|---|
-| `DEBIAN_VERSION` | `trixie-slim` | Debian base image tag |
-| `DOCKER_REGISTRY` | `docker.arvancloud.ir` | Registry prefix for `debian:<DEBIAN_VERSION>` (empty = Docker Hub) |
-| `APT_REGISTRY` | `http://mirror.arvancloud.ir/debian` | Debian APT mirror root (empty = official `deb.debian.org`) |
+| `FEDORA_VERSION` | `45` | Fedora base image tag |
+| `DOCKER_REGISTRY` | `docker.arvancloud.ir` | Registry prefix for `fedora:<FEDORA_VERSION>` (empty = Docker Hub) |
+| `FEDORA_MIRROR` | `https://mirror-fedora.pkg.shecan.ir` | Fedora DNF mirror root matching `dl.fedoraproject.org/pub/fedora/linux` (empty = official Fedora repos) |
 | `WINDSCRIBE_VERSION` | `2.25.8` | Release version from [Windscribe/Desktop-App releases](https://github.com/Windscribe/Desktop-App/releases) |
-| `WINDSCRIBE_ARCH` | `amd64` | `.deb` architecture (`amd64` or `arm64`) |
+| `WINDSCRIBE_ARCH` | `amd64` | Fedora `.rpm` architecture (`amd64` or `arm64`) |
 
 ### Runtime & Credentials
 
 | Variable | Default | Description |
 |---|---|---|
 | `TZ` | `Asia/Tehran` | Container timezone |
-| `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `windscribe` user (cannot be `0`) |
+| `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `windscribe` user (cannot be `0` or `65532`) |
 | `WINDSCRIBE_USERNAME` | *(empty)* | Optional Windscribe username (prompted during `make login` if unset) |
 | `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset) |
 | `WINDSCRIBE_AUTO_CONNECT` | `true` | Auto-connect on startup/login when `WINDSCRIBE_LOCATION` is set |
@@ -48,24 +48,16 @@ make test-proxy     # Verify host traffic exits through the VPN via the proxy po
 | `WINDSCRIBE_LAN_BYPASS` | `true` | Sets `AllowLANTraffic` so Docker bridge & host proxy access stay reachable |
 | `WINDSCRIBE_LAN_SUBNETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated IPv4 CIDRs routed via the Docker gateway when `WINDSCRIBE_LAN_BYPASS=true` (`none` to disable) |
 
-### Built-in Proxy Gateway
+### 3proxy Mixed Proxy (`auto`)
+
+3proxy runs inside the `windscribe` container under an isolated unprivileged UID (`65532`) and serves **HTTP/HTTPS**, **SOCKS4**, and **SOCKS5** on a single port using `3proxy`'s `auto` service directive. Windscribe's built-in proxy gateway is disabled so 3proxy owns port `1080` directly without Windscribe's built-in connection cap.
 
 | Variable | Default | Description |
 |---|---|---|
-| `WINDSCRIBE_PROXY_ENABLED` | `true` | Enable Windscribe's built-in proxy (`ShareProxyGatewayEnabled`) |
-| `WINDSCRIBE_PROXY_MODE` | `SOCKS` | `SOCKS` or `HTTP` |
-| `WINDSCRIBE_PROXY_PORT` | `1080` | Proxy port (`1024`–`65535`), published to the host |
-| `WINDSCRIBE_PROXY_WHILE_CONNECTED` | `true` | Expose proxy only while the VPN tunnel is active |
-
-### Multi-Protocol Proxy Sidecar (`gogost/gost:3`)
-
-GOST shares Windscribe's network namespace and serves **HTTP**, **SOCKS4**, and **SOCKS5** on a single port using `auto://`. It uses the VPN tunnel directly, so Windscribe's built-in proxy connection limit does not apply to GOST.
-
-| Variable | Default | Description |
-|---|---|---|
-| `GOST_VERSION` | `3` | `gogost/gost` image tag (prefixed with `DOCKER_REGISTRY` when set) |
-| `GOST_PROXY_PORT` | `3080` | Host port mapped to the GOST `auto://` proxy sidecar (HTTP/SOCKS4/SOCKS5) |
-| `GOST_DNS_RESOLVER` | `10.255.255.1` | Resolver GOST reaches through the VPN tunnel |
+| `PROXY_ENABLED` | `true` | Enable the in-container `3proxy` mixed proxy |
+| `PROXY_PORT` | `1080` | Proxy port (`1024`–`65535`), published to the host |
+| `PROXY_DNS_RESOLVER` | `10.255.255.1` | DNS resolver(s) 3proxy reaches through the VPN tunnel |
+| `PROXY_MAXCONN` | `512` | Maximum simultaneous connections allowed by 3proxy |
 
 ---
 
@@ -85,31 +77,18 @@ Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as *
 
 ## Using the VPN
 
-### 1. Via Built-in Proxy Gateway
+### 1. Via 3proxy Mixed Proxy (Port 1080)
 
-With `WINDSCRIBE_PROXY_MODE=SOCKS` and `WINDSCRIBE_PROXY_PORT=1080`:
+A single port accepts both HTTP/HTTPS and SOCKS4/SOCKS5 clients:
 
 ```bash
-curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org
+curl --proxy http://127.0.0.1:1080 https://api.ipify.org      # HTTP/HTTPS
+curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org   # SOCKS5
 ```
 
 LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080` when `WINDSCRIBE_LAN_BYPASS=true` (configured by `WINDSCRIBE_LAN_SUBNETS`).
 
-With `WINDSCRIBE_PROXY_MODE=HTTP`:
-
-```bash
-curl --proxy http://127.0.0.1:1080 https://api.ipify.org
-```
-
-With the `proxy` (`windscribe-proxy`) sidecar running (`auto://`), a single port accepts HTTP, SOCKS4, and SOCKS5:
-
-```bash
-curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org   # Built-in gateway
-curl --proxy http://127.0.0.1:3080 https://api.ipify.org      # GOST auto:// (HTTP)
-curl --proxy socks5h://127.0.0.1:3080 https://api.ipify.org   # GOST auto:// (SOCKS5)
-```
-
-GOST resolves hostnames through the VPN. Its kill switch allows outbound connections only through Windscribe's tunnel interfaces and allows replies to incoming proxy clients. If the tunnel goes down, the proxy port can still accept connections, but requests fail. This protection applies regardless of `WINDSCRIBE_FIREWALL` and `WINDSCRIBE_PROXY_WHILE_CONNECTED`.
+3proxy resolves hostnames through the VPN via `PROXY_DNS_RESOLVER` (`10.255.255.1`). Its `nftables` kill switch (`inet proxy_kill_switch`) allows outbound traffic from UID `65532` only through Windscribe's tunnel interfaces (`tun*`, `utun420`, or OpenVPN's `0x4f56` mark) and allows replies to incoming proxy clients. If the VPN tunnel goes down, requests fail closed with zero leaks, regardless of `WINDSCRIBE_FIREWALL`.
 
 ### 2. Sharing the Tunnel with Another Container
 
@@ -127,7 +106,7 @@ services:
 
 ### 3. Advanced Preferences (`windscribe_cli.conf`)
 
-Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `windscribe-entrypoint` only updates the managed LAN-bypass and Proxy Gateway keys on boot without overwriting your custom settings.
+Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `windscribe-entrypoint` only updates the managed LAN-bypass and built-in proxy keys on boot without overwriting your custom settings.
 
 ---
 
@@ -149,7 +128,7 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 | `make firewall STATE=on\|off` | Enable or disable Windscribe firewall |
 | `make protocols` | List all supported VPN protocols and their available ports |
 | `make ports [PROTO=wireguard]` | List supported ports for a protocol |
-| `make ip` / `make test-proxy` / `make test-gost` | Check container external IP or test the built-in (`1080`) / GOST `auto://` (`3080`) proxy ports |
+| `make ip` / `make test-proxy` | Check container external IP or test the 3proxy mixed proxy (`1080`, HTTP & SOCKS5) |
 | `make ip-rotate` / `make ip-fav` / `make ip-unfav IP=...` | Rotate or pin/unpin VPN IP (Pro) |
 | `make amneziawg` / `make keylimit MODE=keep\|delete` | List AmneziaWG presets / set WireGuard key limit policy |
 | `make cli CMD="..."` | Run any arbitrary `windscribe-cli` command |

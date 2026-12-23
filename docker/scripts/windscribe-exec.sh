@@ -10,4 +10,5 @@ if [[ $(id -u) -eq $(ws_uid) ]]; then
 fi
 
 exec env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
-	gosu "$WS_USER" /usr/bin/windscribe-cli "$@"
+	setpriv --reuid="$(ws_uid)" --regid="$(ws_gid)" --init-groups -- \
+	/usr/bin/windscribe-cli "$@"

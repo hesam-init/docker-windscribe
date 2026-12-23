@@ -10,40 +10,5 @@ services:
         format: raw
     volumes:
       - ./data:/data
-    environment:
-      GOST_PROXY_PORT: ${GOST_PROXY_PORT:-3080}
     ports:
-      - "${WINDSCRIBE_PROXY_PORT:-1080}:${WINDSCRIBE_PROXY_PORT:-1080}"
-      - "${GOST_PROXY_PORT:-3080}:${GOST_PROXY_PORT:-3080}"
-
-  windscribe-gost-proxy:
-    image: ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}gogost/gost:${GOST_VERSION:-3}
-    container_name: windscribe-proxy
-    restart: unless-stopped
-    network_mode: "service:windscribe"
-    user: "65532:65532"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      GOST_LOGGER_LEVEL: error
-      GOST_PROXY_PORT: ${GOST_PROXY_PORT:-3080}
-      GOST_DNS_RESOLVER: ${GOST_DNS_RESOLVER:-10.255.255.1}
-    depends_on:
-      windscribe:
-        condition: service_healthy
-        restart: true
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        # The namespace gets this loopback address only after the kill switch is installed.
-        until ip -4 addr show dev lo | grep -Fq 'inet 127.127.0.1/32 '; do
-          sleep 1
-        done
-        exec /bin/gost -L "auto://:$${GOST_PROXY_PORT}?resolver=$${GOST_DNS_RESOLVER}"
-    logging:
-      driver: json-file
-      options:
-        max-size: "2m"
-        max-file: "1"
+      - "${PROXY_PORT:-1080}:${PROXY_PORT:-1080}"

@@ -6,8 +6,14 @@ WS_HOME="/data"
 WS_CONF_DIR="${WS_HOME}/.config/Windscribe"
 WS_CONF="${WS_CONF_DIR}/windscribe_cli.conf"
 
+PROXY_UID=65532
+PROXY_GID=65532
+PROXY_CONF_DIR="/run/3proxy"
+PROXY_CONF="${PROXY_CONF_DIR}/3proxy.cfg"
+
 HELPER_PID=""
 ENGINE_PID=""
+PROXY_PID=""
 STOPPING=0
 
 log() {
@@ -34,15 +40,19 @@ ws_runtime_dir() {
 	printf '/run/user/%s\n' "$(ws_uid)"
 }
 
-# Execute windscribe-cli as the non-root runtime user while preserving TTY/stdio.
-run_ws_cli() {
+# Execute a command as the non-root runtime user without forking a wrapper.
+run_as_ws() {
 	if [[ $(id -u) -eq $(ws_uid) ]]; then
-		env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
-			/usr/bin/windscribe-cli "$@"
+		env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" "$@"
 	else
 		env HOME="$WS_HOME" XDG_RUNTIME_DIR="$(ws_runtime_dir)" \
-			gosu "$WS_USER" /usr/bin/windscribe-cli "$@"
+			setpriv --reuid="$(ws_uid)" --regid="$(ws_gid)" --init-groups -- "$@"
 	fi
+}
+
+# Execute windscribe-cli as the non-root runtime user while preserving TTY/stdio.
+run_ws_cli() {
+	run_as_ws /usr/bin/windscribe-cli "$@"
 }
 
 # Extract a trimmed value from `windscribe-cli status` for a given label (e.g. "Login").
@@ -194,39 +204,19 @@ ini_set_key() {
 	' "$file" >"$tmp" && mv "$tmp" "$file"
 }
 
-# Merge managed connection and proxy settings into windscribe_cli.conf.
+# Merge managed connection settings into windscribe_cli.conf.
+# Windscribe's built-in proxy gateway is disabled so 3proxy owns the proxy port.
 sync_windscribe_conf() {
-	local lan_bypass proxy_enabled proxy_mode proxy_port proxy_while_connected
+	local lan_bypass
 
 	lan_bypass=$(normalize_bool "${WINDSCRIBE_LAN_BYPASS:-true}")
-	proxy_enabled=$(normalize_bool "${WINDSCRIBE_PROXY_ENABLED:-true}")
-	proxy_while_connected=$(normalize_bool "${WINDSCRIBE_PROXY_WHILE_CONNECTED:-true}")
-
-	proxy_mode=${WINDSCRIBE_PROXY_MODE:-SOCKS}
-	proxy_mode=${proxy_mode^^}
-	case "$proxy_mode" in
-	SOCKS | HTTP) ;;
-	*)
-		err "Invalid WINDSCRIBE_PROXY_MODE='$proxy_mode' (expected SOCKS or HTTP)"
-		return 1
-		;;
-	esac
-
-	proxy_port=${WINDSCRIBE_PROXY_PORT:-1080}
-	if [[ ! $proxy_port =~ ^[0-9]+$ ]] || ((proxy_port < 1024 || proxy_port > 65535)); then
-		err "Invalid WINDSCRIBE_PROXY_PORT='$proxy_port' (expected integer 1024-65535)"
-		return 1
-	fi
 
 	ini_set_key "$WS_CONF" "Connection" "AllowLANTraffic" "$lan_bypass"
 	ini_set_key "$WS_CONF" "Connection" "Autoconnect" "false"
-	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayEnabled" "$proxy_enabled"
-	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayMode" "$proxy_mode"
-	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayPort" "$proxy_port"
-	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayWhileConnected" "$proxy_while_connected"
+	ini_set_key "$WS_CONF" "Connection" "ShareProxyGatewayEnabled" "false"
 
 	chown -R "$(ws_uid):$(ws_gid)" "$WS_CONF_DIR"
-	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, Proxy=${proxy_enabled} ${proxy_mode}:${proxy_port})"
+	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, built-in proxy=false)"
 }
 
 # Add explicit main-table routes for LAN/RFC1918 subnets via the container's default
@@ -295,39 +285,124 @@ setup_lan_routes() {
 	fi
 }
 
-# Protect GOST independently of the Windscribe app's firewall setting.
-setup_gost_kill_switch() {
-	local port=${GOST_PROXY_PORT:-}
-	[[ -n $port ]] || return 0
+proxy_is_enabled() {
+	local enabled
+	enabled=$(normalize_bool "${PROXY_ENABLED:-true}") || return 1
+	[[ $enabled == "true" ]]
+}
 
-	if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
-		err "Invalid GOST_PROXY_PORT='$port' (expected integer 1-65535)"
+# Protect 3proxy independently of the Windscribe app's firewall setting.
+setup_proxy_kill_switch() {
+	if ! proxy_is_enabled; then
+		nft destroy table inet proxy_kill_switch >/dev/null 2>&1 || true
+		log "PROXY_ENABLED=false; skipping 3proxy kill switch"
+		return 0
+	fi
+
+	local port=${PROXY_PORT:-1080}
+	if [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
+		err "Invalid PROXY_PORT='$port' (expected integer 1024-65535)"
 		return 1
 	fi
-	if [[ $(ws_uid) == 65532 ]]; then
-		err "UID 65532 is reserved for the GOST kill switch; choose a different PUID"
+	if [[ $(ws_uid) == "$PROXY_UID" ]]; then
+		err "UID ${PROXY_UID} is reserved for the 3proxy kill switch; choose a different PUID"
 		return 1
 	fi
 
 	# Allow client replies and VPN traffic. OpenVPN's kernel offload can
-	# retain GOST's UID on encapsulated packets carrying OpenVPN's socket mark.
-	# Check before Docker's DNS DNAT so GOST cannot use the embedded resolver.
+	# retain 3proxy's UID on encapsulated packets carrying OpenVPN's socket mark.
+	# Check before Docker's DNS DNAT so 3proxy cannot use the embedded resolver.
 	nft -f - <<EOF
-destroy table inet gost_kill_switch
-table inet gost_kill_switch {
+destroy table inet proxy_kill_switch
+table inet proxy_kill_switch {
     chain output {
         type filter hook output priority -110; policy accept;
-        meta skuid 65532 tcp sport $port ct direction reply return
-        meta skuid 65532 oifname "tun*" return
-        meta skuid 65532 oifname "utun420" return
-        meta skuid 65532 meta mark 0x4f56 return
-        meta skuid 65532 counter reject
+        meta skuid ${PROXY_UID} tcp sport ${port} ct direction reply return
+        meta skuid ${PROXY_UID} oifname "tun*" return
+        meta skuid ${PROXY_UID} oifname "utun420" return
+        meta skuid ${PROXY_UID} meta mark 0x4f56 return
+        meta skuid ${PROXY_UID} counter reject
     }
 }
 EOF
-	# Signal readiness in this network namespace, including after a Docker restart.
-	ip -4 addr replace 127.127.0.1/32 dev lo
-	log "Installed GOST kill switch (port $port)"
+	log "Installed 3proxy kill switch (UID ${PROXY_UID}, port ${port})"
+}
+
+write_proxy_conf() {
+	local port=${PROXY_PORT:-1080}
+	local maxconn=${PROXY_MAXCONN:-512}
+	local resolvers=${PROXY_DNS_RESOLVER:-10.255.255.1}
+	local raw_ns ns
+	local -a ns_list=() valid_ns=()
+
+	if [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
+		err "Invalid PROXY_PORT='$port' (expected integer 1024-65535)"
+		return 1
+	fi
+	if [[ ! $maxconn =~ ^[0-9]+$ ]] || ((maxconn < 1)); then
+		err "Invalid PROXY_MAXCONN='$maxconn' (expected positive integer)"
+		return 1
+	fi
+
+	IFS=', ' read -r -a ns_list <<<"$resolvers"
+	for raw_ns in "${ns_list[@]}"; do
+		ns=${raw_ns//[[:space:]]/}
+		[[ -n $ns ]] || continue
+		valid_ns+=("$ns")
+	done
+	if ((${#valid_ns[@]} == 0)); then
+		err "PROXY_DNS_RESOLVER must contain at least one DNS server address"
+		return 1
+	fi
+
+	mkdir -p "$PROXY_CONF_DIR"
+	{
+		for ns in "${valid_ns[@]}"; do
+			printf 'nserver %s\n' "$ns"
+		done
+		printf 'nscache 65536\n'
+		printf 'timeouts 1 5 30 60 180 1800 15 60\n'
+		printf 'maxconn %s\n' "$maxconn"
+		printf 'auth none\n'
+		printf 'auto -p%s -a -u\n' "$port"
+	} >"$PROXY_CONF"
+	chmod 0644 "$PROXY_CONF"
+}
+
+start_proxy() {
+	if ! proxy_is_enabled; then
+		log "PROXY_ENABLED=false; skipping 3proxy startup"
+		return 0
+	fi
+
+	local port=${PROXY_PORT:-1080}
+	write_proxy_conf
+
+	log "Starting 3proxy mixed proxy (HTTP/SOCKS) on port ${port} as UID=${PROXY_UID}..."
+	setpriv --reuid="$PROXY_UID" --regid="$PROXY_GID" --clear-groups --no-new-privs -- \
+		/usr/bin/3proxy "$PROXY_CONF" &
+	PROXY_PID=$!
+
+	local i
+	for ((i = 0; i < 20; i++)); do
+		if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+			err "3proxy exited prematurely"
+			return 1
+		fi
+		if ss -tlnH "sport = :${port}" 2>/dev/null | grep -q .; then
+			log "3proxy ready on port ${port} (PID ${PROXY_PID})"
+			return 0
+		fi
+		sleep 0.25
+	done
+
+	if kill -0 "$PROXY_PID" 2>/dev/null; then
+		log "3proxy started (PID ${PROXY_PID})"
+		return 0
+	fi
+
+	err "Timed out waiting for 3proxy to listen on port ${port}"
+	return 1
 }
 
 apply_vpn_preferences() {
@@ -472,7 +547,8 @@ start_engine() {
 
 	log "Starting Windscribe headless engine as ${WS_USER} (UID=$(ws_uid))..."
 	env HOME="$WS_HOME" XDG_RUNTIME_DIR="$rdir" \
-		gosu "$WS_USER" /opt/windscribe/Windscribe &
+		setpriv --reuid="$(ws_uid)" --regid="$(ws_gid)" --init-groups -- \
+		/opt/windscribe/Windscribe &
 	ENGINE_PID=$!
 
 	local i
@@ -496,11 +572,21 @@ stop_daemons() {
 	((STOPPING)) && return 0
 	STOPPING=1
 
+	local i
+	if [[ -n $PROXY_PID ]] && kill -0 "$PROXY_PID" 2>/dev/null; then
+		kill -TERM "$PROXY_PID" 2>/dev/null || true
+		for ((i = 0; i < 6; i++)); do
+			kill -0 "$PROXY_PID" 2>/dev/null || break
+			sleep 0.25
+		done
+		kill -KILL "$PROXY_PID" 2>/dev/null || true
+		wait "$PROXY_PID" 2>/dev/null || true
+	fi
+
 	if [[ ${1:-} == "--disconnect" ]]; then
 		run_ws_cli disconnect >/dev/null 2>&1 || true
 	fi
 
-	local i
 	# Stop engine first and wait for it to flush Windscribe2.conf / authHash to /data.
 	if [[ -n $ENGINE_PID ]] && kill -0 "$ENGINE_PID" 2>/dev/null; then
 		kill -TERM "$ENGINE_PID" 2>/dev/null || true

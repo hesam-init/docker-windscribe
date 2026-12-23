@@ -10,25 +10,23 @@ export PWD := $(CURDIR)
 # containing `#` or `$` are never interpreted by GNU Make.
 env_val = $(shell [ -f .env ] && awk -F= -v k="$(1)" '$$1==k {sub(/^[^=]*=/,""); sub(/\r$$/,""); print; exit}' .env)
 
-DEBIAN_VERSION        ?= $(or $(strip $(call env_val,DEBIAN_VERSION)),trixie-slim)
+FEDORA_VERSION        ?= $(or $(strip $(call env_val,FEDORA_VERSION)),45)
 DOCKER_REGISTRY       ?= $(strip $(call env_val,DOCKER_REGISTRY))
-APT_REGISTRY          ?= $(strip $(call env_val,APT_REGISTRY))
+FEDORA_MIRROR         ?= $(strip $(call env_val,FEDORA_MIRROR))
 WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8)
 WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
-WINDSCRIBE_PROXY_MODE ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_MODE)),SOCKS)
-WINDSCRIBE_PROXY_PORT ?= $(or $(strip $(call env_val,WINDSCRIBE_PROXY_PORT)),1080)
-GOST_PROXY_PORT       ?= $(or $(strip $(call env_val,GOST_PROXY_PORT)),3080)
+PROXY_PORT            ?= $(or $(strip $(call env_val,PROXY_PORT)),1080)
 WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
 
-export DEBIAN_VERSION DOCKER_REGISTRY APT_REGISTRY WINDSCRIBE_VERSION WINDSCRIBE_ARCH
+export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH
 
 ARGS ?=
 IMAGE := windscribe-cli:latest
 DOCKER_DIR := docker
 DOCKER_BUILD := docker build --network host \
-	--build-arg DEBIAN_VERSION="$(DEBIAN_VERSION)" \
+	--build-arg FEDORA_VERSION="$(FEDORA_VERSION)" \
 	--build-arg DOCKER_REGISTRY="$(DOCKER_REGISTRY)" \
-	--build-arg APT_REGISTRY="$(APT_REGISTRY)" \
+	--build-arg FEDORA_MIRROR="$(FEDORA_MIRROR)" \
 	--build-arg WINDSCRIBE_VERSION="$(WINDSCRIBE_VERSION)" \
 	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" $(ARGS)
 
@@ -70,7 +68,7 @@ endif
 .PHONY: all build build-no-cache clean up down restart logs ps config \
         login logout clear-data servers servers-ping status connect disconnect \
         firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
-        test-proxy test-gost cli shell help
+        test-proxy cli shell help
 
 all: build
 
@@ -251,32 +249,22 @@ keylimit:
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec keylimit "$(MODE)"
 
 test-proxy:
-	@mode=$$(printf '%s' "$(WINDSCRIBE_PROXY_MODE)" | tr '[:lower:]' '[:upper:]'); \
-	if [ "$$mode" = "HTTP" ]; then \
-		proxy_url="http://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
-	else \
-		proxy_url="socks5h://$(HOST):$(WINDSCRIBE_PROXY_PORT)"; \
-	fi; \
-	echo "Testing proxy $$proxy_url..."; \
-	curl -fsS --max-time 10 --proxy "$$proxy_url" https://api.ipify.org; echo ""
-
-test-gost:
-	@echo "Testing GOST HTTP proxy http://$(HOST):$(GOST_PROXY_PORT)..."; \
-	curl -fsS --max-time 10 --proxy "http://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""; \
-	echo "Testing GOST SOCKS5 proxy socks5h://$(HOST):$(GOST_PROXY_PORT)..."; \
-	curl -fsS --max-time 10 --proxy "socks5h://$(HOST):$(GOST_PROXY_PORT)" https://api.ipify.org; echo ""
+	@echo "Testing 3proxy HTTP proxy http://$(HOST):$(PROXY_PORT)..."; \
+	curl -fsS --max-time 10 --proxy "http://$(HOST):$(PROXY_PORT)" https://api.ipify.org; echo ""; \
+	echo "Testing 3proxy SOCKS5 proxy socks5h://$(HOST):$(PROXY_PORT)..."; \
+	curl -fsS --max-time 10 --proxy "socks5h://$(HOST):$(PROXY_PORT)" https://api.ipify.org; echo ""
 
 cli:
 	@test -n "$(strip $(CMD))" || { echo "Usage: make cli CMD=\"status\""; exit 1; }
 	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec $(CMD)
 
 shell:
-	$(COMPOSE) exec -it $(SERVICE) gosu $(SHELL_USER) /bin/bash
+	$(COMPOSE) exec -it -u $(SHELL_USER) $(SERVICE) /bin/bash
 
 help:
 	@echo "docker-windscribe commands:"
 	@echo "  Build & lifecycle:"
-	@echo "    make build              Build $(IMAGE) (DEBIAN_VERSION=$(DEBIAN_VERSION), WINDSCRIBE_VERSION=$(WINDSCRIBE_VERSION))"
+	@echo "    make build              Build $(IMAGE) (FEDORA_VERSION=$(FEDORA_VERSION), WINDSCRIBE_VERSION=$(WINDSCRIBE_VERSION))"
 	@echo "    make build-no-cache     Rebuild ignoring Docker cache"
 	@echo "    make clean              Remove $(IMAGE)"
 	@echo "    make up / down / restart"
@@ -300,7 +288,6 @@ help:
 	@echo "    make ip-rotate / ip-fav / ip-unfav IP=..."
 	@echo "    make amneziawg          List AmneziaWG censorship presets"
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
-	@echo "    make test-proxy         Test exposed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(WINDSCRIBE_PROXY_PORT) $(WINDSCRIBE_PROXY_MODE))"
-	@echo "    make test-gost          Test GOST auto proxy (HOST=127.0.0.1, port $(GOST_PROXY_PORT) HTTP/SOCKS5)"
+	@echo "    make test-proxy         Test 3proxy mixed proxy (HOST=127.0.0.1, e.g. HOST=192.168.0.10, port $(PROXY_PORT) HTTP/SOCKS5)"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand"
 	@echo "    make shell              Open shell in container (SHELL_USER=windscribe|root)"

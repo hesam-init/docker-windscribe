@@ -1,67 +1,66 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-# WINDSCRIBE CLI - Debian Trixie + Official Windscribe CLI-only .deb
+# WINDSCRIBE CLI - Fedora + Official Windscribe CLI-only .rpm + 3proxy
 # ═══════════════════════════════════════════════════════════════════════════════
-# Build settings and mirrors come from .env (see .env.example); empty mirrors = Docker Hub and official Debian repos
+# Build settings and mirrors come from .env (see .env.example); empty mirrors = Docker Hub and official Fedora repos
 ARG DOCKER_REGISTRY=
-ARG DEBIAN_VERSION=trixie-slim
-FROM ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}debian:${DEBIAN_VERSION:-trixie-slim}
+ARG FEDORA_VERSION=45
+FROM ${DOCKER_REGISTRY:+${DOCKER_REGISTRY}/}fedora:${FEDORA_VERSION:-45}
 
-ARG APT_REGISTRY=
+ARG FEDORA_MIRROR=
 ARG WINDSCRIBE_VERSION=2.25.8
 ARG WINDSCRIBE_ARCH=amd64
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    TERM=xterm-256color \
+ENV TERM=xterm-256color \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-# ── Configure APT mirror (when APT_REGISTRY is set) ──────────────────────────
-RUN if [ -n "$APT_REGISTRY" ]; then \
-      mirror="${APT_REGISTRY%/}"; \
+# ── Configure Fedora DNF mirror (when FEDORA_MIRROR is set) ──────────────────
+RUN if [ -n "$FEDORA_MIRROR" ]; then \
+      mirror="${FEDORA_MIRROR%/}"; \
       case "$mirror" in \
         http://*|https://*) ;; \
-        *) mirror="http://$mirror" ;; \
+        *) mirror="https://$mirror" ;; \
       esac; \
-      for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
-        if [ -f "$f" ]; then \
-          sed -i \
-            -e "s|https\?://deb\.debian\.org/debian-security|${mirror}-security|g" \
-            -e "s|https\?://security\.debian\.org/debian-security|${mirror}-security|g" \
-            -e "s|https\?://deb\.debian\.org/debian|${mirror}|g" \
-            "$f"; \
-        fi; \
+      for dir in /etc/yum.repos.d /usr/share/dnf5/repos.d; do \
+        for f in "$dir/fedora.repo" "$dir/fedora-updates.repo"; do \
+          if [ -f "$f" ]; then \
+            sed -i \
+              -e 's/^metalink=/#metalink=/' \
+              -e "s|^#baseurl=http://download\.example/pub/fedora/linux|baseurl=${mirror}|" \
+              "$f"; \
+          fi; \
+        done; \
+        rm -f "$dir/fedora-cisco-openh264.repo"; \
       done; \
     fi
 
-# ── Install base system dependencies ─────────────────────────────────────────
-RUN apt update && apt install -y --no-install-recommends \
+# ── Install base system dependencies and 3proxy ──────────────────────────────
+RUN dnf install -y --setopt=install_weak_deps=False \
+      3proxy \
       ca-certificates \
-      curl \
-      dbus \
-      gosu \
-      iproute2 \
-      iptables \
+      dbus-libs \
+      dbus-tools \
+      iproute \
+      iptables-nft \
       nftables \
       openresolv \
-      procps \
+      procps-ng \
       psmisc \
-      tzdata
+      shadow-utils \
+      tzdata \
+      util-linux
 
-# ── Clean APT package lists ──────────────────────────────────────────────────
-RUN rm -rf /var/lib/apt/lists/*
-
-# ── Create windscribe runtime user and group (before .deb so it gets 1000:1000) ──
+# ── Create windscribe runtime user and group (before .rpm so it gets 1000:1000) ──
 RUN groupadd -g 1000 windscribe && \
     useradd -m -u 1000 -g 1000 -d /data -s /bin/bash windscribe
 
-# ── Download Windscribe CLI .deb from GitHub releases ────────────────────────
-RUN deb_url="https://github.com/Windscribe/Desktop-App/releases/download/v${WINDSCRIBE_VERSION}/windscribe-cli_${WINDSCRIBE_VERSION}_${WINDSCRIBE_ARCH}.deb" && \
-    echo "Downloading ${deb_url}..." && \
-    curl -fsSL -o /tmp/windscribe-cli.deb "$deb_url"
+# ── Download Windscribe CLI Fedora .rpm from GitHub releases ─────────────────
+RUN rpm_url="https://github.com/Windscribe/Desktop-App/releases/download/v${WINDSCRIBE_VERSION}/windscribe-cli_${WINDSCRIBE_VERSION}_${WINDSCRIBE_ARCH}_fedora.rpm" && \
+    echo "Downloading ${rpm_url}..." && \
+    curl -fsSL -o /tmp/windscribe-cli.rpm "$rpm_url"
 
-# ── Install Windscribe CLI .deb ──────────────────────────────────────────────
-RUN apt update && \
-    apt install -y --no-install-recommends /tmp/windscribe-cli.deb
+# ── Install Windscribe CLI .rpm ──────────────────────────────────────────────
+RUN dnf install -y --nogpgcheck --setopt=install_weak_deps=False /tmp/windscribe-cli.rpm
 
 # ── Configure Windscribe CLI symlink and binary permissions ──────────────────
 RUN ln -sf /opt/windscribe/windscribe-cli /usr/bin/windscribe-cli && \
@@ -72,17 +71,19 @@ RUN ln -sf /opt/windscribe/windscribe-cli /usr/bin/windscribe-cli && \
 RUN mkdir -p /etc/windscribe && \
     if [ ! -f /etc/windscribe/platform ]; then \
       if [ "$(uname -m)" = "aarch64" ]; then \
-        echo linux_deb_arm64_cli > /etc/windscribe/platform; \
+        echo linux_rpm_arm64_cli > /etc/windscribe/platform; \
       else \
-        echo linux_deb_x64_cli > /etc/windscribe/platform; \
+        echo linux_rpm_x64_cli > /etc/windscribe/platform; \
       fi; \
     fi && \
+    test -x /usr/bin/3proxy && \
     test -x /usr/bin/windscribe-cli && \
     test -x /opt/windscribe/helper && \
     test -x /opt/windscribe/Windscribe
 
-# ── Clean temporary files and APT cache ──────────────────────────────────────
-RUN rm -rf /tmp/windscribe-cli.deb /var/lib/apt/lists/* /tmp/* /var/tmp/*
+# ── Clean temporary files and DNF cache ──────────────────────────────────────
+RUN dnf clean all && \
+    rm -rf /tmp/windscribe-cli.rpm /var/cache/dnf /var/cache/libdnf5 /tmp/* /var/tmp/*
 
 # ── Install runtime scripts ──────────────────────────────────────────────────
 COPY scripts/lib/common.sh /usr/local/lib/docker-windscribe/common.sh

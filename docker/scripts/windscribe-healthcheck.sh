@@ -14,6 +14,13 @@ pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 || {
 	exit 1
 }
 
+if proxy_is_enabled; then
+	pgrep -f '^/usr/bin/3proxy' >/dev/null 2>&1 || {
+		err "3proxy daemon is not running"
+		exit 1
+	}
+fi
+
 status_out=$(/usr/local/bin/windscribe-exec status 2>&1) || {
 	err "Windscribe CLI status check failed: ${status_out}"
 	exit 1
