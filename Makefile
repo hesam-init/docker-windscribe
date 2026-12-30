@@ -1,5 +1,6 @@
 # Builds the Windscribe CLI image with BuildKit (`DOCKER_BUILDKIT=1 docker build`) and manages
-# multi-profile proxy containers (ports 1080-1085) sharing a single logged-in session in ./data/auth.
+# multi-profile proxy containers (ports 1080-1085) sharing a single logged-in session in ./data/windscribe
+# with per-service logs in ./data/logs/<service>.
 # `docker compose build` is also supported; `make build` defaults to `--network host` so local host
 # proxies/mirrors work cleanly without Buildx Bake entitlement errors.
 #
@@ -38,13 +39,13 @@ COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f compose.yaml
 EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
 
 # Multi-profile selection (mirrors docker-vpn-socks):
-#   P=...  comma- or space-separated profiles, e.g. `make up P="ch de"` or `make up P=eu`
-#   S=...  specific service(s), e.g. `make status S=windscribe-de` or `make shell S=windscribe-ch`
+#   P=...  comma- or space-separated profiles, e.g. `make up P="default de"` or `make up P=eu`
+#   S=...  specific service(s), e.g. `make status S=windscribe-de` or `make shell S=windscribe-default`
 P ?=
 S ?=
 SERVICE ?=
 TARGET_S := $(or $(strip $(S)),$(strip $(SERVICE)))
-DEFAULT_PROFILE ?= ch
+DEFAULT_PROFILE ?= default
 COMMA := ,
 
 # Explicit --profile flags override .env COMPOSE_PROFILES; when P and S are unset,
@@ -53,8 +54,9 @@ PROFILE_FLAGS = $(if $(strip $(P)),$(foreach p,$(subst $(COMMA), ,$(P)),--profil
 UP_PROFILE_FLAGS = $(if $(strip $(P)),$(PROFILE_FLAGS),$(if $(strip $(TARGET_S)),--profile all,$(if $(strip $(COMPOSE_PROFILES)),,--profile $(DEFAULT_PROFILE))))
 ALL_PROFILE_FLAGS = $(if $(strip $(P)),$(PROFILE_FLAGS),--profile all)
 
-AUTH_DIR := $(CURDIR)/data/auth
-INSTANCES_DIR := $(CURDIR)/data/instances
+WINDSCRIBE_DIR := $(CURDIR)/data/windscribe
+LOGS_DIR := $(CURDIR)/data/logs
+STANDALONE_RUN = { docker image inspect $(IMAGE) >/dev/null 2>&1 || { echo "Image $(IMAGE) not found. Run 'make build' first." >&2; exit 1; }; } && mkdir -p "$(WINDSCRIBE_DIR)" && docker run --rm -v "$(WINDSCRIBE_DIR):/auth:ro" --entrypoint /usr/local/bin/windscribe-exec $(IMAGE) --standalone
 
 # Optional arguments for CLI targets
 LOC ?=
@@ -125,7 +127,8 @@ fi
 endef
 
 # 3) Account/global query commands (servers, protocols, ports, amneziawg):
-#    use S= if set, otherwise pick the first running container.
+#    use S= if set, otherwise pick the first running container, or leave svc empty
+#    so callers fall back to a one-shot standalone container reading ./data/windscribe read-only.
 define RESOLVE_ANY_SVC
 svc="$(strip $(TARGET_S))"; \
 if [ -n "$$svc" ]; then \
@@ -133,10 +136,6 @@ if [ -n "$$svc" ]; then \
 	svc="$$1"; \
 else \
 	svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null | head -n 1); \
-fi; \
-if [ -z "$$svc" ]; then \
-	echo "No running Windscribe containers found. Start one with 'make up' or 'make up P=...'." >&2; \
-	exit 1; \
 fi
 endef
 
@@ -158,13 +157,13 @@ clean:
 	docker image rm $(IMAGE)
 
 up:
-	@mkdir -p "$(AUTH_DIR)" "$(INSTANCES_DIR)"; \
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)"; \
 	svcs="$(strip $(TARGET_S))"; \
 	if [ -z "$$svcs" ]; then \
 		svcs=$$($(COMPOSE) $(UP_PROFILE_FLAGS) config --services); \
 	fi; \
 	for svc in $$svcs; do \
-		mkdir -p "$(INSTANCES_DIR)/$$svc"; \
+		mkdir -p "$(LOGS_DIR)/$$svc"; \
 	done
 	$(COMPOSE) $(UP_PROFILE_FLAGS) up -d $(TARGET_S)
 
@@ -200,21 +199,21 @@ config-print:
 profiles:
 	@$(COMPOSE) config --profiles 2>/dev/null || awk '/^[[:space:]]*profiles:/ { in_p=1; sub(/^[[:space:]]*profiles:[[:space:]]*/, ""); if ($$0 ~ /^\[/) { gsub(/[][ "]/, ""); n=split($$0,a,","); for(i=1;i<=n;i++) if(a[i]!="") print a[i]; in_p=0 } next } in_p && /^[[:space:]]*-[[:space:]]+/ { sub(/^[[:space:]]*-[[:space:]]+/, ""); gsub(/[" ]/, ""); if($$0!="") print $$0; next } in_p { in_p=0 }' compose.yaml | sort -u
 
-# Interactive shared login into ./data/auth (one-shot container, never binds proxy ports).
+# Interactive shared login into ./data/windscribe (one-shot container, never binds proxy ports).
 # Uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set, prompts otherwise,
 # and renders ASCII CAPTCHA / 2FA prompts in the terminal.
 login:
-	@mkdir -p "$(AUTH_DIR)"
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)/windscribe-auth"
 	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-login windscribe-auth --standalone
 	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Note: running proxy container(s) ($$running) will pick up the updated session after 'make restart'."; \
 	fi
 
-# Stop all running proxies and revoke the shared session in ./data/auth.
+# Stop all running proxies and revoke the shared session in ./data/windscribe.
 # Pass FIREWALL=on to keep the firewall enabled in auth config after logout.
 logout:
-	@mkdir -p "$(AUTH_DIR)"
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)/windscribe-auth"
 	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Stopping running proxy container(s) ($$running) before revoking shared session..."; \
@@ -223,23 +222,24 @@ logout:
 	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone $(FIREWALL)
 
 # Wipe persisted data:
-# - With S=<service>: stops that container and clears only ./data/instances/<service> (preserves ./data/auth).
-# - Without S=: stops all containers, logs out ./data/auth (best effort), and clears ./data/auth + ./data/instances.
+# - With S=<service>: stops/removes that container and clears only ./data/logs/<service> (preserves ./data/windscribe).
+# - Without S=: stops all containers, logs out ./data/windscribe (best effort), and clears ./data/windscribe + ./data/logs.
 clear-data:
 	@if [ -n "$(strip $(TARGET_S))" ]; then \
 		$(COMPOSE) --profile all rm -sf $(TARGET_S) >/dev/null 2>&1 || true; \
 		for svc in $(TARGET_S); do \
-			dir="$(INSTANCES_DIR)/$$svc"; \
+			dir="$(LOGS_DIR)/$$svc"; \
 			if [ -d "$$dir" ]; then \
 				find "$$dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
 					docker run --rm -v "$$dir:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
 					true; \
 			fi; \
 		done; \
-		echo "Cleared instance data for: $(TARGET_S) (shared ./data/auth preserved)."; \
+		echo "Cleared logs and container state for: $(TARGET_S) (shared ./data/windscribe preserved)."; \
 	else \
 		$(COMPOSE) --profile all down >/dev/null 2>&1 || true; \
-		if [ -f "$(AUTH_DIR)/.config/Windscribe/Windscribe2.conf" ]; then \
+		if [ -f "$(WINDSCRIBE_DIR)/.config/Windscribe/Windscribe2.conf" ]; then \
+			mkdir -p "$(LOGS_DIR)/windscribe-auth"; \
 			$(COMPOSE) --profile auth run --rm -T --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone >/dev/null 2>&1 || true; \
 		fi; \
 		if [ -d "$(CURDIR)/data" ]; then \
@@ -247,8 +247,8 @@ clear-data:
 				docker run --rm -v "$(CURDIR)/data:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
 				true; \
 		fi; \
-		mkdir -p "$(AUTH_DIR)" "$(INSTANCES_DIR)"; \
-		echo "All Windscribe auth and instance data cleared. Run 'make login' and 'make up' to sign in again."; \
+		mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)"; \
+		echo "All Windscribe auth data and logs cleared. Run 'make login' and 'make up' to sign in again."; \
 	fi
 
 # List Windscribe servers. Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>, S=<service>
@@ -261,7 +261,11 @@ servers:
 		no|false|0|off|free|none) pro="no" ;; \
 		*) echo "Invalid PRO='$(strip $(PRO))' (expected true|false|all)" >&2; exit 1 ;; \
 	esac; \
-	out=$$($(COMPOSE) --profile all exec -T "$$svc" /usr/local/bin/windscribe-exec locations $(TYPE)) || exit $$?; \
+	if [ -n "$$svc" ]; then \
+		out=$$($(COMPOSE) --profile all exec -T "$$svc" /usr/local/bin/windscribe-exec locations $(TYPE)) || exit $$?; \
+	else \
+		out=$$($(STANDALONE_RUN) locations $(TYPE)) || exit $$?; \
+	fi; \
 	if [ "$$pro" = "only" ]; then \
 		out=$$(printf '%s\n' "$$out" | grep -F '(Pro)' || true); \
 	elif [ "$$pro" = "no" ]; then \
@@ -289,10 +293,7 @@ servers-ping:
 	else \
 		svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null | head -n 1); \
 	fi; \
-	conf="$(AUTH_DIR)/.config/Windscribe/Windscribe2.conf"; \
-	if [ -n "$$svc" ] && [ -f "$(INSTANCES_DIR)/$$svc/.config/Windscribe/Windscribe2.conf" ]; then \
-		conf="$(INSTANCES_DIR)/$$svc/.config/Windscribe/Windscribe2.conf"; \
-	fi; \
+	conf="$(WINDSCRIBE_DIR)/.config/Windscribe/Windscribe2.conf"; \
 	if [ -n "$$svc" ]; then \
 		python3 scripts/windscribe-servers-ping.py \
 			--conf "$$conf" \
@@ -365,8 +366,7 @@ firewall:
 # List all supported VPN protocols and their available ports.
 protocols:
 	@$(RESOLVE_ANY_SVC); \
-	$(COMPOSE) --profile all exec -T "$$svc" sh -c \
-	'protos=$$(/usr/local/bin/windscribe-exec ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
+	script='protos=$$(/usr/local/bin/windscribe-exec ports --help 2>/dev/null | sed -n "s/^[[:space:]]*protocol[[:space:]]\+//p" | head -n 1 | tr "," " "); '\
 	'[ -n "$$protos" ] || protos="wireguard udp tcp stealth wstunnel"; '\
 	'header=0; '\
 	'for p in $$protos; do '\
@@ -377,11 +377,20 @@ protocols:
 	'    header=1; '\
 	'  fi; '\
 	'  printf "%-10s  %s\n" "$$p" "$$ports"; '\
-	'done'
+	'done'; \
+	if [ -n "$$svc" ]; then \
+		$(COMPOSE) --profile all exec -T "$$svc" sh -c "$$script"; \
+	else \
+		$(STANDALONE_RUN) --sh "$$script"; \
+	fi
 
 ports:
 	@$(RESOLVE_ANY_SVC); \
-	$(COMPOSE) --profile all exec $(EXEC_TTY) "$$svc" /usr/local/bin/windscribe-exec ports $(or $(strip $(PROTO)),wireguard)
+	if [ -n "$$svc" ]; then \
+		$(COMPOSE) --profile all exec $(EXEC_TTY) "$$svc" /usr/local/bin/windscribe-exec ports $(or $(strip $(PROTO)),wireguard); \
+	else \
+		$(STANDALONE_RUN) ports $(or $(strip $(PROTO)),wireguard); \
+	fi
 
 # Fleet command: shows external IP from inside all running services (or filtered by P=/S=).
 ip:
@@ -413,7 +422,11 @@ ip-unfav:
 
 amneziawg:
 	@$(RESOLVE_ANY_SVC); \
-	$(COMPOSE) --profile all exec $(EXEC_TTY) "$$svc" /usr/local/bin/windscribe-exec amneziawg
+	if [ -n "$$svc" ]; then \
+		$(COMPOSE) --profile all exec $(EXEC_TTY) "$$svc" /usr/local/bin/windscribe-exec amneziawg; \
+	else \
+		$(STANDALONE_RUN) amneziawg; \
+	fi
 
 keylimit:
 	@test -n "$(strip $(MODE))" || { echo "Usage: make keylimit [S=<service>] MODE=keep|delete"; exit 1; }
@@ -449,10 +462,10 @@ shell:
 	$(COMPOSE) --profile all exec $(EXEC_TTY) -u $(SHELL_USER) "$$svc" /bin/bash
 
 help:
-	@echo "docker-windscribe commands (multi-profile ports 1080-1085, shared auth in ./data/auth):"
+	@echo "docker-windscribe commands (multi-profile ports 1080-1085, shared auth in ./data/windscribe, logs in ./data/logs/<service>):"
 	@echo "  Profile & service selectors:"
-	@echo "    P=...                   Profile(s), e.g. P=ch, P=de, P=\"ch de nl\", P=eu, P=us, P=all (default: $(DEFAULT_PROFILE) or COMPOSE_PROFILES)"
-	@echo "    S=...                   Specific service(s): windscribe-ch (1080), windscribe-de (1081), windscribe-nl (1082), windscribe-uk (1083), windscribe-fr (1084), windscribe-us (1085)"
+	@echo "    P=...                   Profile(s), e.g. P=default, P=de, P=\"default de nl\", P=eu, P=us, P=all (default: $(DEFAULT_PROFILE) or COMPOSE_PROFILES)"
+	@echo "    S=...                   Specific service(s): windscribe-default (1080), windscribe-de (1081), windscribe-nl (1082), windscribe-uk (1083), windscribe-fr (1084), windscribe-us (1085)"
 	@echo ""
 	@echo "  Build & lifecycle:"
 	@echo "    make build              Build $(IMAGE) (FEDORA_VERSION=$(FEDORA_VERSION), WINDSCRIBE_VERSION=$(WINDSCRIBE_VERSION))"
@@ -468,24 +481,26 @@ help:
 	@echo "    make profiles           List available profiles"
 	@echo ""
 	@echo "  Shared auth & data:"
-	@echo "    make login              Interactive shared login saved once into ./data/auth (supports CAPTCHA & 2FA)"
-	@echo "    make logout             Stop running proxies and revoke the shared session in ./data/auth (optional: FIREWALL=on)"
-	@echo "    make clear-data [S=...] Wipe all auth + instance data, or only ./data/instances/<S> when S= is set"
+	@echo "    make login              Interactive shared login saved once into ./data/windscribe (supports CAPTCHA & 2FA)"
+	@echo "    make logout             Stop running proxies and revoke the shared session in ./data/windscribe (optional: FIREWALL=on)"
+	@echo "    make clear-data [S=...] Wipe all auth + logs, or only ./data/logs/<S> when S= is set"
 	@echo ""
 	@echo "  Fleet checks (run across all running services, or filter with P=/S=):"
 	@echo "    make status             Show Windscribe status per running service"
 	@echo "    make ip                 Show external IP per running service"
 	@echo "    make test-proxy         Test HTTP & SOCKS5 3proxy endpoints (HOST=127.0.0.1) per running service"
 	@echo ""
-	@echo "  Targeted & query operations (pass S=<service> when multiple proxies are running):"
+	@echo "  Query operations (work with or without running containers; pass S=<service> to target one):"
 	@echo "    make servers            List locations (TYPE=fav|static, PRO=true|false, FILTER=US)"
 	@echo "    make servers-ping       List servers with live ping (PRO=true|false, FILTER=US, AVAILABLE=true, SORT=ping|name)"
+	@echo "    make protocols / ports  List supported protocols / ports (PROTO=wireguard|stealth|...)"
+	@echo "    make amneziawg          List AmneziaWG censorship presets"
+	@echo ""
+	@echo "  Targeted container operations (pass S=<service> when multiple proxies are running):"
 	@echo "    make connect            Connect (S=windscribe-de, LOC=best|\"New York\", PROTO=udp:54783, STATIC=Dallas)"
 	@echo "    make disconnect         Disconnect VPN (S=windscribe-de)"
 	@echo "    make firewall           Toggle firewall (S=windscribe-de, STATE=on|off)"
-	@echo "    make protocols / ports  List supported protocols / ports (PROTO=wireguard|stealth|...)"
 	@echo "    make ip-rotate / ip-fav / ip-unfav IP=..."
-	@echo "    make amneziawg          List AmneziaWG censorship presets"
 	@echo "    make keylimit           Set WireGuard key limit behavior (MODE=keep|delete)"
 	@echo "    make cli CMD=\"...\"      Run arbitrary windscribe-cli subcommand (S=windscribe-de)"
 	@echo "    make shell              Open shell in container (S=windscribe-de, SHELL_USER=windscribe|root)"

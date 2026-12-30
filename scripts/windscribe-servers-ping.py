@@ -417,7 +417,7 @@ def parse_args(argv):
     )
     parser.add_argument(
         "--conf",
-        default=os.path.join(".", "data", ".config", "Windscribe", "Windscribe2.conf"),
+        default=os.path.join(".", "data", "windscribe", ".config", "Windscribe", "Windscribe2.conf"),
         help="Path to Windscribe2.conf",
     )
     parser.add_argument(
