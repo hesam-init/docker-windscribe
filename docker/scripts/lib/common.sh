@@ -5,6 +5,12 @@ WS_USER="windscribe"
 WS_HOME="/data"
 WS_CONF_DIR="${WS_HOME}/.config/Windscribe"
 WS_CONF="${WS_CONF_DIR}/windscribe_cli.conf"
+WS_ENGINE_CONF="${WS_CONF_DIR}/Windscribe2.conf"
+
+WS_AUTH_DIR="${WS_AUTH_DIR:-/auth}"
+WS_AUTH_CONF="${WS_AUTH_DIR}/.config/Windscribe/Windscribe2.conf"
+WS_AUTH_CLI_CONF="${WS_AUTH_DIR}/.config/Windscribe/windscribe_cli.conf"
+WS_AUTH_MID="${WS_AUTH_DIR}/.machine-id"
 
 PROXY_UID=65532
 PROXY_GID=65532
@@ -146,6 +152,96 @@ normalize_bool() {
 		return 1
 		;;
 	esac
+}
+
+# Read a key's raw value from [section] of an INI file (empty if absent).
+ini_get_key() {
+	local file=$1
+	local section=$2
+	local key=$3
+
+	[[ -f $file ]] || return 0
+	awk -v sec="$section" -v k="$key" '
+		/^[[:space:]]*\[.*\][[:space:]]*$/ {
+			line_sec = $0
+			sub(/^[[:space:]]*\[/, "", line_sec)
+			sub(/\][[:space:]]*$/, "", line_sec)
+			in_sec = (line_sec == sec)
+			next
+		}
+		in_sec && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+			sub(/^[^=]*=/, "", $0)
+			sub(/\r$/, "", $0)
+			print $0
+			exit
+		}
+	' "$file"
+}
+
+# Sync shared Windscribe login state from read-only /auth into this container's /data.
+# Preserves per-instance runtime state and windscribe_cli.conf tweaks across normal
+# restarts, while automatically refreshing Windscribe2.conf and .machine-id whenever
+# the master session in /auth changes (e.g. after a fresh `make login` or `make logout`).
+sync_shared_auth() {
+	[[ -d $WS_AUTH_DIR ]] || return 0
+
+	local src_hash="" dst_hash="" src_mid="" dst_mid="" reason=""
+	local mid_file="${WS_HOME}/.machine-id"
+
+	if [[ -f $WS_AUTH_CONF ]]; then
+		src_hash=$(ini_get_key "$WS_AUTH_CONF" "General" "authHash")
+	fi
+
+	if [[ -z $src_hash ]]; then
+		if [[ -f $WS_ENGINE_CONF ]]; then
+			dst_hash=$(ini_get_key "$WS_ENGINE_CONF" "General" "authHash")
+			if [[ -n $dst_hash ]]; then
+				rm -f "$WS_ENGINE_CONF"
+				log "Cleared stale instance session because ${WS_AUTH_DIR} is logged out"
+			fi
+		fi
+		log "No shared login found in ${WS_AUTH_DIR}; run 'make login' to authenticate."
+		return 0
+	fi
+
+	if [[ -f $WS_ENGINE_CONF ]]; then
+		dst_hash=$(ini_get_key "$WS_ENGINE_CONF" "General" "authHash")
+	fi
+	if [[ -s $WS_AUTH_MID ]]; then
+		src_mid=$(tr -d '[:space:]' <"$WS_AUTH_MID")
+	fi
+	if [[ -s $mid_file ]]; then
+		dst_mid=$(tr -d '[:space:]' <"$mid_file")
+	fi
+
+	if [[ ! -f $WS_ENGINE_CONF ]]; then
+		reason="initial seed"
+	elif [[ $dst_hash != "$src_hash" ]]; then
+		reason="updated authHash"
+	elif [[ -n $src_mid && $dst_mid != "$src_mid" ]]; then
+		reason="updated machine-id"
+	fi
+
+	mkdir -p "$WS_CONF_DIR"
+	if [[ -n $reason ]]; then
+		cp "$WS_AUTH_CONF" "${WS_ENGINE_CONF}.tmp.$$"
+		mv "${WS_ENGINE_CONF}.tmp.$$" "$WS_ENGINE_CONF"
+		chown "$(ws_uid):$(ws_gid)" "$WS_ENGINE_CONF"
+		if [[ -n $src_mid ]]; then
+			printf '%s\n' "$src_mid" >"${mid_file}.tmp.$$"
+			mv "${mid_file}.tmp.$$" "$mid_file"
+			chown "$(ws_uid):$(ws_gid)" "$mid_file"
+			chmod 0644 "$mid_file"
+		fi
+		log "Synced shared Windscribe session from ${WS_AUTH_DIR} (${reason})"
+	fi
+
+	if [[ ! -f $WS_CONF && -f $WS_AUTH_CLI_CONF ]]; then
+		cp "$WS_AUTH_CLI_CONF" "${WS_CONF}.tmp.$$"
+		mv "${WS_CONF}.tmp.$$" "$WS_CONF"
+		chown "$(ws_uid):$(ws_gid)" "$WS_CONF"
+		log "Seeded initial windscribe_cli.conf from ${WS_AUTH_DIR}"
+	fi
 }
 
 # Idempotently upsert key=value inside [section] of an INI file, preserving all other keys.

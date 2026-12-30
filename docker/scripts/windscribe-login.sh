@@ -58,7 +58,7 @@ main() {
 	fi
 
 	if ((standalone)); then
-		log "Login saved to /data. Start the container with 'make up'."
+		log "Login saved to /data. Start proxy containers with 'make up' or 'make up P=...'."
 	else
 		apply_vpn_preferences
 

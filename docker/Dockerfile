@@ -89,6 +89,7 @@ RUN dnf clean all && \
 COPY scripts/lib/common.sh /usr/local/lib/docker-windscribe/common.sh
 COPY scripts/windscribe-entrypoint.sh /usr/local/bin/windscribe-entrypoint
 COPY scripts/windscribe-login.sh /usr/local/bin/windscribe-login
+COPY scripts/windscribe-logout.sh /usr/local/bin/windscribe-logout
 COPY scripts/windscribe-healthcheck.sh /usr/local/bin/windscribe-healthcheck
 COPY scripts/windscribe-exec.sh /usr/local/bin/windscribe-exec
 
@@ -96,6 +97,7 @@ COPY scripts/windscribe-exec.sh /usr/local/bin/windscribe-exec
 RUN chmod +x \
       /usr/local/bin/windscribe-entrypoint \
       /usr/local/bin/windscribe-login \
+      /usr/local/bin/windscribe-logout \
       /usr/local/bin/windscribe-healthcheck \
       /usr/local/bin/windscribe-exec
 

@@ -42,6 +42,7 @@ main() {
 
 	ensure_tun_device
 	setup_runtime_user
+	sync_shared_auth
 	ensure_machine_id
 	cleanup_stale_runtime
 	setup_proxy_kill_switch
