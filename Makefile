@@ -1,11 +1,9 @@
-# Builds the Windscribe CLI image with plain `docker build` and manages multi-profile
-# proxy containers (ports 1080-1085) sharing a single logged-in session in ./data/auth.
-# `docker compose build` is not used: Compose builds through bake, which refuses `network: host`
-# unless explicitly allowed.
+# Builds the Windscribe CLI image with BuildKit (`DOCKER_BUILDKIT=1 docker build`) and manages
+# multi-profile proxy containers (ports 1080-1085) sharing a single logged-in session in ./data/auth.
+# `docker compose build` is also supported; `make build` defaults to `--network host` so local host
+# proxies/mirrors work cleanly without Buildx Bake entitlement errors.
 #
 # Run `make help` for the full list of commands and options.
-
-export PWD := $(CURDIR)
 
 # Safely read individual non-secret keys from .env without `include` so passwords
 # containing `#` or `$` are never interpreted by GNU Make.
@@ -15,25 +13,28 @@ FEDORA_VERSION        ?= $(or $(strip $(call env_val,FEDORA_VERSION)),45)
 DOCKER_REGISTRY       ?= $(strip $(call env_val,DOCKER_REGISTRY))
 FEDORA_MIRROR         ?= $(strip $(call env_val,FEDORA_MIRROR))
 WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8)
-WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
+WINDSCRIBE_ARCH       ?= $(strip $(call env_val,WINDSCRIBE_ARCH))
+WINDSCRIBE_SHA256     ?= $(strip $(call env_val,WINDSCRIBE_SHA256))
 WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
 COMPOSE_PROFILES      ?= $(strip $(call env_val,COMPOSE_PROFILES))
 
-export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH
+export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH WINDSCRIBE_SHA256
 
 ARGS ?=
-IMAGE := windscribe-cli:latest
+IMAGE := windscribe-cli:$(WINDSCRIBE_VERSION)
 DOCKER_DIR := docker
-DOCKER_BUILD := docker build --network host \
+DOCKER_BUILD_NETWORK ?= host
+DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build --network $(DOCKER_BUILD_NETWORK) \
 	--build-arg FEDORA_VERSION="$(FEDORA_VERSION)" \
 	--build-arg DOCKER_REGISTRY="$(DOCKER_REGISTRY)" \
 	--build-arg FEDORA_MIRROR="$(FEDORA_MIRROR)" \
 	--build-arg WINDSCRIBE_VERSION="$(WINDSCRIBE_VERSION)" \
-	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" $(ARGS)
+	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" \
+	--build-arg WINDSCRIBE_SHA256="$(WINDSCRIBE_SHA256)" $(ARGS)
 
 COMPOSE_BIN ?= $(shell docker compose version >/dev/null 2>&1 && echo 'docker compose' || echo docker-compose)
 COMPOSE_PROJECT ?= docker-windscribe
-COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f docker-compose.yml
+COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f compose.yaml
 EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
 
 # Multi-profile selection (mirrors docker-vpn-socks):
@@ -139,7 +140,7 @@ if [ -z "$$svc" ]; then \
 fi
 endef
 
-.PHONY: all build build-no-cache clean up down restart logs ps config profiles \
+.PHONY: all build build-no-cache clean up down restart logs ps config config-print profiles \
         login logout clear-data servers servers-ping status connect disconnect \
         firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
         test-proxy cli shell help
@@ -191,17 +192,20 @@ ps:
 	$(COMPOSE) $(ALL_PROFILE_FLAGS) ps $(TARGET_S)
 
 config:
+	$(COMPOSE) $(ALL_PROFILE_FLAGS) --profile auth config --quiet && echo "Compose configuration is valid."
+
+config-print:
 	$(COMPOSE) $(ALL_PROFILE_FLAGS) config
 
 profiles:
-	@$(COMPOSE) config --profiles 2>/dev/null || awk '/^[[:space:]]*profiles:/ { in_p=1; sub(/^[[:space:]]*profiles:[[:space:]]*/, ""); if ($$0 ~ /^\[/) { gsub(/[][ "]/, ""); n=split($$0,a,","); for(i=1;i<=n;i++) if(a[i]!="") print a[i]; in_p=0 } next } in_p && /^[[:space:]]*-[[:space:]]+/ { sub(/^[[:space:]]*-[[:space:]]+/, ""); gsub(/[" ]/, ""); if($$0!="") print $$0; next } in_p { in_p=0 }' docker-compose.yml | sort -u
+	@$(COMPOSE) config --profiles 2>/dev/null || awk '/^[[:space:]]*profiles:/ { in_p=1; sub(/^[[:space:]]*profiles:[[:space:]]*/, ""); if ($$0 ~ /^\[/) { gsub(/[][ "]/, ""); n=split($$0,a,","); for(i=1;i<=n;i++) if(a[i]!="") print a[i]; in_p=0 } next } in_p && /^[[:space:]]*-[[:space:]]+/ { sub(/^[[:space:]]*-[[:space:]]+/, ""); gsub(/[" ]/, ""); if($$0!="") print $$0; next } in_p { in_p=0 }' compose.yaml | sort -u
 
 # Interactive shared login into ./data/auth (one-shot container, never binds proxy ports).
 # Uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set, prompts otherwise,
 # and renders ASCII CAPTCHA / 2FA prompts in the terminal.
 login:
 	@mkdir -p "$(AUTH_DIR)"
-	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) windscribe-auth /usr/local/bin/windscribe-login --standalone
+	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-login windscribe-auth --standalone
 	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Note: running proxy container(s) ($$running) will pick up the updated session after 'make restart'."; \
@@ -216,7 +220,7 @@ logout:
 		echo "Stopping running proxy container(s) ($$running) before revoking shared session..."; \
 		$(COMPOSE) --profile all down; \
 	fi
-	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) windscribe-auth /usr/local/bin/windscribe-logout --standalone $(FIREWALL)
+	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone $(FIREWALL)
 
 # Wipe persisted data:
 # - With S=<service>: stops that container and clears only ./data/instances/<service> (preserves ./data/auth).
@@ -236,7 +240,7 @@ clear-data:
 	else \
 		$(COMPOSE) --profile all down >/dev/null 2>&1 || true; \
 		if [ -f "$(AUTH_DIR)/.config/Windscribe/Windscribe2.conf" ]; then \
-			$(COMPOSE) --profile auth run --rm -T windscribe-auth /usr/local/bin/windscribe-logout --standalone >/dev/null 2>&1 || true; \
+			$(COMPOSE) --profile auth run --rm -T --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone >/dev/null 2>&1 || true; \
 		fi; \
 		if [ -d "$(CURDIR)/data" ]; then \
 			find "$(CURDIR)/data" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
@@ -459,7 +463,8 @@ help:
 	@echo "    make restart [P=...] [S=...] Restart selected profile(s)/service(s)"
 	@echo "    make logs [P=...] [S=...] Follow container logs (all profiles when P is empty)"
 	@echo "    make ps [P=...] [S=...] List containers (all profiles when P is empty)"
-	@echo "    make config [P=...]     Validate and print the resolved compose file"
+	@echo "    make config             Validate compose.yaml quietly (safe, no credential output)"
+	@echo "    make config-print [P=...] Print the resolved proxy compose config"
 	@echo "    make profiles           List available profiles"
 	@echo ""
 	@echo "  Shared auth & data:"

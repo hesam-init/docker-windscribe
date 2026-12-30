@@ -44,7 +44,7 @@ All six services share the same Windscribe account from `./data/auth` (mounted r
 - `make down` — stop and remove all profiles.
 - `make profiles` — list all available profiles.
 
-Per-service locations, ports, and optional protocol overrides can be customized directly in `docker-compose.yml`.
+Per-service locations, ports, and optional protocol overrides can be customized directly in `compose.yaml`.
 
 ---
 
@@ -71,7 +71,8 @@ Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as *
 | `DOCKER_REGISTRY` | `docker.arvancloud.ir` | Registry prefix for `fedora:<FEDORA_VERSION>` (empty = Docker Hub) |
 | `FEDORA_MIRROR` | `https://mirror-fedora.pkg.shecan.ir` | Fedora DNF mirror root matching `dl.fedoraproject.org/pub/fedora/linux` (empty = official Fedora repos) |
 | `WINDSCRIBE_VERSION` | `2.25.8` | Release version from [Windscribe/Desktop-App releases](https://github.com/Windscribe/Desktop-App/releases) |
-| `WINDSCRIBE_ARCH` | `amd64` | Fedora `.rpm` architecture (`amd64` or `arm64`) |
+| `WINDSCRIBE_ARCH` | *(auto `TARGETARCH`)* | Fedora `.rpm` architecture (`amd64` or `arm64`; auto-detected when unset) |
+| `WINDSCRIBE_SHA256` | *(empty)* | Optional SHA256 checksum to verify the downloaded Windscribe `.rpm` |
 | `COMPOSE_PROFILES` | *(unset -> `ch`)* | Optional default comma-separated profiles for `make up` when `P=` is omitted (e.g. `ch,de`) |
 
 ### Shared Runtime & Credentials
@@ -80,10 +81,10 @@ Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as *
 |---|---|---|
 | `TZ` | `Asia/Tehran` | Container timezone |
 | `PUID` / `PGID` | `1000` / `1000` | Host UID/GID mapped to non-root `windscribe` user (cannot be `0` or `65532`) |
-| `WINDSCRIBE_USERNAME` | *(empty)* | Optional Windscribe username (prompted during `make login` if unset) |
-| `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset) |
+| `WINDSCRIBE_USERNAME` | *(empty)* | Optional Windscribe username (prompted during `make login` if unset; only passed to `windscribe-auth`) |
+| `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset; only passed to `windscribe-auth`) |
 | `WINDSCRIBE_AUTO_CONNECT` | `true` | Auto-connect on startup when logged in and `WINDSCRIBE_LOCATION` is set |
-| `WINDSCRIBE_LOCATION` | *(per service)* | Defined per service in `docker-compose.yml` (`Lindenhof`, `Wurstchen`, `Tulip`, `Crumpets`, `Jardin`, `Empire`) |
+| `WINDSCRIBE_LOCATION` | *(per service)* | Defined per service in `compose.yaml` (`Lindenhof`, `Wurstchen`, `Tulip`, `Crumpets`, `Jardin`, `Empire`) |
 | `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional default protocol / `protocol:port` shared by all profiles and `make connect` (e.g. `udp:54783`, `wireguard:443`, `stealth:443`) |
 | `WINDSCRIBE_FIREWALL` | `off` | Firewall state applied after login (`on` or `off`); sets `FirewallMode=Manual` so Windscribe does not auto-toggle it on connect/disconnect |
 | `WINDSCRIBE_LAN_BYPASS` | `true` | Sets `AllowLANTraffic` so Docker bridge & host proxy access stay reachable |
@@ -96,6 +97,7 @@ Each container runs `3proxy` internally on port `1080` under an isolated unprivi
 | Variable | Default | Description |
 |---|---|---|
 | `PROXY_ENABLED` | `true` | Enable the in-container `3proxy` mixed proxy |
+| `PROXY_BIND_ADDR` | `127.0.0.1` | Host bind address for ports `1080`–`1085` (defaults to loopback; set `0.0.0.0` or LAN IP for LAN clients) |
 | `PROXY_DNS_RESOLVER` | `10.255.255.1` | DNS resolver(s) 3proxy reaches through the VPN tunnel |
 | `PROXY_MAXCONN` | `512` | Maximum simultaneous connections allowed per container |
 
@@ -112,7 +114,7 @@ curl --proxy http://127.0.0.1:1080 https://api.ipify.org      # windscribe-ch (H
 curl --proxy socks5h://127.0.0.1:1081 https://api.ipify.org   # windscribe-de (SOCKS5)
 ```
 
-LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080`–`1085` when `WINDSCRIBE_LAN_BYPASS=true`.
+LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080`–`1085` when `PROXY_BIND_ADDR=0.0.0.0` (or your host LAN IP) and `WINDSCRIBE_LAN_BYPASS=true`.
 
 Each container enforces an independent `nftables` kill switch (`inet proxy_kill_switch`) so `3proxy` traffic exits only through Windscribe's tunnel interfaces (`tun*`, `utun420`, or OpenVPN's `0x4f56` mark) and fails closed if the VPN tunnel drops.
 
@@ -140,14 +142,14 @@ Per-slot options (AmneziaWG presets, custom DNS, split tunneling) can be edited 
 
 | Command | Description |
 |---|---|
-| `make build` / `make build-no-cache` | Build `windscribe-cli:latest` using `.env` mirrors & version |
-| `make clean` | Remove `windscribe-cli:latest` |
+| `make build` / `make build-no-cache` | Build `windscribe-cli:<WINDSCRIBE_VERSION>` using BuildKit & `.env` mirrors |
+| `make clean` | Remove `windscribe-cli:<WINDSCRIBE_VERSION>` |
 | `make up [P=...] [S=...]` | Start selected profile(s) (defaults to `COMPOSE_PROFILES` or `ch` / port `1080`) |
 | `make down [P=...] [S=...]` | Stop all profiles, or stop only selected `P=` / `S=` without touching others |
 | `make restart [P=...] [S=...]` | Restart selected profile(s) or service(s) |
 | `make logs [P=...] [S=...]` | Follow container logs (all profiles when `P` is empty) |
 | `make ps [P=...] [S=...]` | List containers (all profiles when `P` is empty) |
-| `make config [P=...]` | Validate and print the resolved Compose config |
+| `make config` / `make config-print [P=...]` | Validate `compose.yaml` quietly / print resolved proxy config |
 | `make profiles` | List all available Compose profiles |
 | `make login` | Interactive shared login into `./data/auth` (handles `.env` credentials, ASCII CAPTCHA, 2FA) |
 | `make logout [FIREWALL=on]` | Stop running proxies and revoke the shared session in `./data/auth` |
