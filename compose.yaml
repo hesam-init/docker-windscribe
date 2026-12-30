@@ -138,8 +138,9 @@ services:
       - ./data/instances/windscribe-us:/data
 
   # ── Shared Auth (one-shot login/logout via `make login` / `make logout`) ────
-  # Only this service reads raw .env via env_file so credentials never enter
-  # long-running proxy containers and passwords containing `$` or `#` stay intact.
+  # Only this service reads .env via env_file so credentials never enter
+  # long-running proxy containers. Note: `format: raw` is omitted for
+  # compatibility with Docker Compose < 2.30 (escape `$` as `$$` if needed).
   windscribe-auth:
     <<: *windscribe
     profiles: ["auth"]
@@ -149,7 +150,6 @@ services:
     env_file:
       - path: .env
         required: false
-        format: raw
     environment:
       <<: *windscribe-env
       WINDSCRIBE_AUTO_CONNECT: "false"
