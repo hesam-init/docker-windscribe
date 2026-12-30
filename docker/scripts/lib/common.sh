@@ -183,7 +183,11 @@ ini_get_key() {
 # restarts, while automatically refreshing Windscribe2.conf and .machine-id whenever
 # the master session in /auth changes (e.g. after a fresh `make login` or `make logout`).
 sync_shared_auth() {
-	[[ -d $WS_AUTH_DIR ]] || return 0
+	if [[ ! -d $WS_AUTH_DIR ]] || [[ $WS_AUTH_DIR -ef $WS_HOME ]]; then
+		return 0
+	fi
+
+	rm -f "${WS_CONF_DIR}/Windscribe2.conf.lock"
 
 	local src_hash="" dst_hash="" src_mid="" dst_mid="" reason=""
 	local mid_file="${WS_HOME}/.machine-id"
@@ -623,7 +627,7 @@ cleanup_stale_runtime() {
 	local rdir
 	rdir=$(ws_runtime_dir)
 	rm -f /var/run/windscribe/helper.sock /var/run/windscribe/app.lock /var/run/windscribe/ovpn-mgmt.sock
-	rm -f "${rdir}/windscribe.lock" "${rdir}/windscribe-localipc.sock"
+	rm -f "${rdir}/windscribe.lock" "${rdir}/windscribe-localipc.sock" "${WS_CONF_DIR}/Windscribe2.conf.lock"
 }
 
 start_helper() {

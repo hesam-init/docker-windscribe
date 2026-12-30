@@ -101,6 +101,4 @@ RUN chmod +x \
       /usr/local/bin/windscribe-healthcheck \
       /usr/local/bin/windscribe-exec
 
-VOLUME ["/data"]
-
 CMD ["/usr/local/bin/windscribe-entrypoint"]

@@ -89,7 +89,7 @@ endif
 define RESOLVE_FLEET_SVCS
 svcs="$(strip $(TARGET_S))"; \
 if [ -z "$$svcs" ]; then \
-	svcs=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --status running --services 2>/dev/null); \
+	svcs=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null || true); \
 fi; \
 if [ -z "$$svcs" ]; then \
 	echo "No running Windscribe containers found. Start one with 'make up' or 'make up P=...'." >&2; \
@@ -109,7 +109,7 @@ if [ -n "$$svc" ]; then \
 	fi; \
 	svc="$$1"; \
 else \
-	running=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --status running --services 2>/dev/null); \
+	running=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null || true); \
 	set -- $$running; \
 	if [ $$# -eq 0 ]; then \
 		echo "No running Windscribe containers found. Start one with 'make up' or 'make up P=...'." >&2; \
@@ -131,7 +131,7 @@ if [ -n "$$svc" ]; then \
 	set -- $$svc; \
 	svc="$$1"; \
 else \
-	svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --status running --services 2>/dev/null | head -n 1); \
+	svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null | head -n 1); \
 fi; \
 if [ -z "$$svc" ]; then \
 	echo "No running Windscribe containers found. Start one with 'make up' or 'make up P=...'." >&2; \
@@ -182,7 +182,7 @@ down:
 	fi
 
 restart:
-	$(COMPOSE) $(UP_PROFILE_FLAGS) restart $(TARGET_S)
+	$(COMPOSE) $(ALL_PROFILE_FLAGS) restart $(TARGET_S)
 
 logs:
 	$(COMPOSE) $(ALL_PROFILE_FLAGS) logs -f $(TARGET_S)
@@ -201,8 +201,8 @@ profiles:
 # and renders ASCII CAPTCHA / 2FA prompts in the terminal.
 login:
 	@mkdir -p "$(AUTH_DIR)"
-	$(COMPOSE) --profile auth run --rm -it windscribe-auth /usr/local/bin/windscribe-login --standalone
-	@running=$$($(COMPOSE) --profile all ps --status running --services 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
+	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) windscribe-auth /usr/local/bin/windscribe-login --standalone
+	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Note: running proxy container(s) ($$running) will pick up the updated session after 'make restart'."; \
 	fi
@@ -211,7 +211,7 @@ login:
 # Pass FIREWALL=on to keep the firewall enabled in auth config after logout.
 logout:
 	@mkdir -p "$(AUTH_DIR)"
-	@running=$$($(COMPOSE) --profile all ps --status running --services 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
+	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Stopping running proxy container(s) ($$running) before revoking shared session..."; \
 		$(COMPOSE) --profile all down; \
@@ -283,13 +283,12 @@ servers-ping:
 		set -- $$svc; \
 		svc="$$1"; \
 	else \
-		svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --status running --services 2>/dev/null | head -n 1); \
+		svc=$$($(COMPOSE) $(ALL_PROFILE_FLAGS) ps --services --filter status=running 2>/dev/null | head -n 1); \
 	fi; \
 	conf="$(AUTH_DIR)/.config/Windscribe/Windscribe2.conf"; \
 	if [ -n "$$svc" ] && [ -f "$(INSTANCES_DIR)/$$svc/.config/Windscribe/Windscribe2.conf" ]; then \
 		conf="$(INSTANCES_DIR)/$$svc/.config/Windscribe/Windscribe2.conf"; \
 	fi; \
-	compose_args=""; \
 	if [ -n "$$svc" ]; then \
 		python3 scripts/windscribe-servers-ping.py \
 			--conf "$$conf" \
@@ -321,8 +320,7 @@ status:
 	@$(RESOLVE_FLEET_SVCS); \
 	rc=0; \
 	for svc in $$svcs; do \
-		cid=$$($(COMPOSE) --profile all ps -q "$$svc" 2>/dev/null); \
-		port=$$( [ -n "$$cid" ] && docker port "$$cid" 1080/tcp 2>/dev/null | head -n 1 | sed 's/.*://' || true ); \
+		port=$$($(COMPOSE) --profile all port "$$svc" 1080 2>/dev/null | head -n 1 | awk -F: '{print $$NF}'); \
 		printf '=== %s%s ===\n' "$$svc" "$${port:+ (port $$port)}"; \
 		$(COMPOSE) --profile all exec $(EXEC_TTY) "$$svc" /usr/local/bin/windscribe-exec status || rc=1; \
 		echo ""; \
@@ -386,8 +384,7 @@ ip:
 	@$(RESOLVE_FLEET_SVCS); \
 	rc=0; \
 	for svc in $$svcs; do \
-		cid=$$($(COMPOSE) --profile all ps -q "$$svc" 2>/dev/null); \
-		port=$$( [ -n "$$cid" ] && docker port "$$cid" 1080/tcp 2>/dev/null | head -n 1 | sed 's/.*://' || true ); \
+		port=$$($(COMPOSE) --profile all port "$$svc" 1080 2>/dev/null | head -n 1 | awk -F: '{print $$NF}'); \
 		ip_out=$$($(COMPOSE) --profile all exec -T "$$svc" curl -fsS --max-time 10 https://api.ipify.org 2>&1) || { \
 			printf '%-14s (port %-4s): ERROR (%s)\n' "$$svc" "$${port:-?}" "$$ip_out" >&2; \
 			rc=1; \
@@ -424,8 +421,7 @@ test-proxy:
 	@$(RESOLVE_FLEET_SVCS); \
 	rc=0; \
 	for svc in $$svcs; do \
-		cid=$$($(COMPOSE) --profile all ps -q "$$svc" 2>/dev/null); \
-		port=$$( [ -n "$$cid" ] && docker port "$$cid" 1080/tcp 2>/dev/null | head -n 1 | sed 's/.*://' || true ); \
+		port=$$($(COMPOSE) --profile all port "$$svc" 1080 2>/dev/null | head -n 1 | awk -F: '{print $$NF}'); \
 		if [ -z "$$port" ]; then \
 			echo "=== $$svc: no published port for 1080/tcp ===" >&2; \
 			rc=1; \
@@ -446,7 +442,7 @@ cli:
 
 shell:
 	@$(RESOLVE_SINGLE_SVC); \
-	$(COMPOSE) --profile all exec -it -u $(SHELL_USER) "$$svc" /bin/bash
+	$(COMPOSE) --profile all exec $(EXEC_TTY) -u $(SHELL_USER) "$$svc" /bin/bash
 
 help:
 	@echo "docker-windscribe commands (multi-profile ports 1080-1085, shared auth in ./data/auth):"

@@ -18,7 +18,7 @@ main() {
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
 
-		log "Container is not running; starting temporary Windscribe daemons for login..."
+		log "Starting temporary Windscribe daemons for login..."
 		ensure_tun_device
 		setup_runtime_user
 		ensure_machine_id
