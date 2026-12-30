@@ -154,8 +154,35 @@ normalize_bool() {
 	esac
 }
 
+# Read a key's raw value from [section] of an INI file (empty if absent).
+ini_get_key() {
+	local file=$1
+	local section=$2
+	local key=$3
+
+	[[ -f $file ]] || return 0
+	awk -v sec="$section" -v k="$key" '
+		/^[[:space:]]*\[.*\][[:space:]]*$/ {
+			line_sec = $0
+			sub(/^[[:space:]]*\[/, "", line_sec)
+			sub(/\][[:space:]]*$/, "", line_sec)
+			in_sec = (line_sec == sec)
+			next
+		}
+		in_sec && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+			sub(/^[^=]*=/, "", $0)
+			sub(/\r$/, "", $0)
+			print $0
+			exit
+		}
+	' "$file"
+}
+
 # Sync shared Windscribe session and baseline config from read-only /auth
-# (./data/windscribe) into this container's ephemeral /data on every startup.
+# (./data/windscribe) into this container's persisted /data/.config/Windscribe.
+# Preserves per-service Windscribe2.conf (and its wireguardConfig keypair) across
+# restarts and container recreations, refreshing only when authHash or machine-id
+# changes (and carrying over wireguardConfig on same-account re-logins).
 sync_shared_auth() {
 	if [[ ! -d $WS_AUTH_DIR ]] || [[ $WS_AUTH_DIR -ef $WS_HOME ]]; then
 		return 0
@@ -165,6 +192,10 @@ sync_shared_auth() {
 	mkdir -p "$WS_CONF_DIR"
 
 	local uid gid mid_file="${WS_HOME}/.machine-id"
+	local synced_mid_file="${WS_CONF_DIR}/.synced-machine-id"
+	local src_hash="" dst_hash="" src_uid="" dst_uid="" src_mid="" dst_mid=""
+	local existing_wg="" reason=""
+
 	uid=$(ws_uid)
 	gid=$(ws_gid)
 
@@ -172,22 +203,74 @@ sync_shared_auth() {
 		install -o "$uid" -g "$gid" -m 0644 "$WS_AUTH_CLI_CONF" "$WS_CONF"
 	fi
 
-	if [[ ! -f $WS_AUTH_CONF ]] || ! grep -Eq '^[[:space:]]*authHash[[:space:]]*=[[:space:]]*"?[[:alnum:]]' "$WS_AUTH_CONF"; then
-		rm -f "$WS_ENGINE_CONF"
+	if [[ -s $WS_AUTH_MID ]]; then
+		src_mid=$(tr -d '[:space:]' <"$WS_AUTH_MID")
+		install -o "$uid" -g "$gid" -m 0644 "$WS_AUTH_MID" "$mid_file"
+	fi
+
+	if [[ -f $WS_AUTH_CONF ]]; then
+		src_hash=$(ini_get_key "$WS_AUTH_CONF" "General" "authHash")
+		src_uid=$(ini_get_key "$WS_AUTH_CONF" "General" "userId")
+	fi
+
+	if [[ -z $src_hash ]]; then
+		rm -f "$WS_ENGINE_CONF" "$synced_mid_file"
 		log "No shared login found in ${WS_AUTH_DIR}; run 'make login' to authenticate."
 		return 0
 	fi
 
-	install -o "$uid" -g "$gid" -m 0600 "$WS_AUTH_CONF" "$WS_ENGINE_CONF"
-
-	if [[ -s $WS_AUTH_MID ]]; then
-		install -o "$uid" -g "$gid" -m 0644 "$WS_AUTH_MID" "$mid_file"
+	if [[ -f $WS_ENGINE_CONF ]]; then
+		dst_hash=$(ini_get_key "$WS_ENGINE_CONF" "General" "authHash")
+		dst_uid=$(ini_get_key "$WS_ENGINE_CONF" "General" "userId")
+	fi
+	if [[ -s $synced_mid_file ]]; then
+		dst_mid=$(tr -d '[:space:]' <"$synced_mid_file")
 	fi
 
-	log "Synced shared Windscribe session from ${WS_AUTH_DIR}"
+	if [[ ! -f $WS_ENGINE_CONF ]]; then
+		reason="initial seed"
+	elif [[ -n $src_mid && $dst_mid != "$src_mid" ]]; then
+		reason="updated machine-id"
+	elif [[ $dst_hash != "$src_hash" ]]; then
+		reason="updated authHash"
+	fi
+
+	if [[ -n $reason ]]; then
+		# Carry over this service's WireGuard keypair when re-logging into the same account
+		# with the same machine-id, so re-authentication does not consume extra key slots.
+		if [[ $reason == "updated authHash" && -n $src_uid && $dst_uid == "$src_uid" && -f $WS_ENGINE_CONF ]]; then
+			existing_wg=$(ini_get_key "$WS_ENGINE_CONF" "General" "wireguardConfig")
+		fi
+
+		install -o "$uid" -g "$gid" -m 0600 "$WS_AUTH_CONF" "$WS_ENGINE_CONF"
+
+		if [[ -n $existing_wg && -z $(ini_get_key "$WS_ENGINE_CONF" "General" "wireguardConfig") ]]; then
+			ini_set_key "$WS_ENGINE_CONF" "General" "wireguardConfig" "$existing_wg"
+			chown "$uid:$gid" "$WS_ENGINE_CONF"
+			chmod 0600 "$WS_ENGINE_CONF"
+			reason="${reason}, preserved WireGuard keypair"
+		fi
+
+		if [[ -n $src_mid ]]; then
+			printf '%s\n' "$src_mid" >"$synced_mid_file"
+			chown "$uid:$gid" "$synced_mid_file"
+			chmod 0644 "$synced_mid_file"
+		fi
+
+		log "Synced shared Windscribe session from ${WS_AUTH_DIR} (${reason})"
+	else
+		chown "$uid:$gid" "$WS_ENGINE_CONF"
+		chmod 0600 "$WS_ENGINE_CONF"
+		if [[ -n $(ini_get_key "$WS_ENGINE_CONF" "General" "wireguardConfig") ]]; then
+			log "Preserved persisted Windscribe state in ${WS_CONF_DIR} (reusing WireGuard keypair)"
+		else
+			log "Preserved persisted Windscribe state in ${WS_CONF_DIR}"
+		fi
+	fi
 }
 
 # Idempotently upsert key=value inside [section] of an INI file, preserving all other keys.
+# Passes the value via ENVIRON so backslashes/escapes in Qt @ByteArray(...) values are never mangled.
 ini_set_key() {
 	local file=$1
 	local section=$2
@@ -198,8 +281,9 @@ ini_set_key() {
 	mkdir -p "$(dirname "$file")"
 	[[ -f $file ]] || : >"$file"
 
-	awk -v sec="$section" -v k="$key" -v v="$value" '
+	INI_VAL="$value" awk -v sec="$section" -v k="$key" '
 		BEGIN {
+			v = ENVIRON["INI_VAL"]
 			in_sec = 0
 			sec_found = 0
 			key_written = 0
@@ -457,19 +541,36 @@ start_proxy() {
 
 apply_vpn_preferences() {
 	local fw=${WINDSCRIBE_FIREWALL:-}
-	[[ -n $fw ]] || return 0
-	fw=${fw,,}
-	case "$fw" in
-	on | off)
-		log "Setting Windscribe firewall: $fw"
-		if ! run_ws_cli firewall "$fw"; then
-			warn "Failed to set firewall to '$fw'"
-		fi
-		;;
-	*)
-		warn "Ignoring unknown WINDSCRIBE_FIREWALL='$fw' (expected on or off)"
-		;;
-	esac
+	if [[ -n $fw ]]; then
+		fw=${fw,,}
+		case "$fw" in
+		on | off)
+			log "Setting Windscribe firewall: $fw"
+			if ! run_ws_cli firewall "$fw"; then
+				warn "Failed to set firewall to '$fw'"
+			fi
+			;;
+		*)
+			warn "Ignoring unknown WINDSCRIBE_FIREWALL='$fw' (expected on or off)"
+			;;
+		esac
+	fi
+
+	local keylimit=${WINDSCRIBE_KEYLIMIT:-}
+	if [[ -n $keylimit ]]; then
+		keylimit=${keylimit,,}
+		case "$keylimit" in
+		keep | delete)
+			log "Setting Windscribe WireGuard key limit policy: $keylimit"
+			if ! run_ws_cli keylimit "$keylimit"; then
+				warn "Failed to set keylimit to '$keylimit'"
+			fi
+			;;
+		*)
+			warn "Ignoring unknown WINDSCRIBE_KEYLIMIT='$keylimit' (expected keep or delete)"
+			;;
+		esac
+	fi
 }
 
 auto_connect_if_configured() {

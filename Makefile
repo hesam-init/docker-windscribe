@@ -1,6 +1,6 @@
 # Builds the Windscribe CLI image with BuildKit (`DOCKER_BUILDKIT=1 docker build`) and manages
 # multi-profile proxy containers (ports 1080-1085) sharing a single logged-in session in ./data/windscribe
-# with per-service logs in ./data/logs/<service>.
+# with per-service state (WireGuard keypairs) and logs in ./data/instances/<service>/{state,logs}.
 # `docker compose build` is also supported; `make build` defaults to `--network host` so local host
 # proxies/mirrors work cleanly without Buildx Bake entitlement errors.
 #
@@ -55,7 +55,7 @@ UP_PROFILE_FLAGS = $(if $(strip $(P)),$(PROFILE_FLAGS),$(if $(strip $(TARGET_S))
 ALL_PROFILE_FLAGS = $(if $(strip $(P)),$(PROFILE_FLAGS),--profile all)
 
 WINDSCRIBE_DIR := $(CURDIR)/data/windscribe
-LOGS_DIR := $(CURDIR)/data/logs
+INSTANCES_DIR := $(CURDIR)/data/instances
 STANDALONE_RUN = { docker image inspect $(IMAGE) >/dev/null 2>&1 || { echo "Image $(IMAGE) not found. Run 'make build' first." >&2; exit 1; }; } && mkdir -p "$(WINDSCRIBE_DIR)" && docker run --rm -v "$(WINDSCRIBE_DIR):/auth:ro" --entrypoint /usr/local/bin/windscribe-exec $(IMAGE) --standalone
 
 # Optional arguments for CLI targets
@@ -157,13 +157,13 @@ clean:
 	docker image rm $(IMAGE)
 
 up:
-	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)"; \
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(INSTANCES_DIR)"; \
 	svcs="$(strip $(TARGET_S))"; \
 	if [ -z "$$svcs" ]; then \
 		svcs=$$($(COMPOSE) $(UP_PROFILE_FLAGS) config --services); \
 	fi; \
 	for svc in $$svcs; do \
-		mkdir -p "$(LOGS_DIR)/$$svc"; \
+		mkdir -p "$(INSTANCES_DIR)/$$svc/state" "$(INSTANCES_DIR)/$$svc/logs"; \
 	done
 	$(COMPOSE) $(UP_PROFILE_FLAGS) up -d $(TARGET_S)
 
@@ -203,7 +203,7 @@ profiles:
 # Uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set, prompts otherwise,
 # and renders ASCII CAPTCHA / 2FA prompts in the terminal.
 login:
-	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)/windscribe-auth"
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(INSTANCES_DIR)/windscribe-auth/logs"
 	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-login windscribe-auth --standalone
 	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
@@ -213,7 +213,7 @@ login:
 # Stop all running proxies and revoke the shared session in ./data/windscribe.
 # Pass FIREWALL=on to keep the firewall enabled in auth config after logout.
 logout:
-	@mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)/windscribe-auth"
+	@mkdir -p "$(WINDSCRIBE_DIR)" "$(INSTANCES_DIR)/windscribe-auth/logs"
 	@running=$$($(COMPOSE) --profile all ps --services --filter status=running 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$$//'); \
 	if [ -n "$$running" ]; then \
 		echo "Stopping running proxy container(s) ($$running) before revoking shared session..."; \
@@ -222,24 +222,24 @@ logout:
 	$(COMPOSE) --profile auth run --rm $(EXEC_TTY) --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone $(FIREWALL)
 
 # Wipe persisted data:
-# - With S=<service>: stops/removes that container and clears only ./data/logs/<service> (preserves ./data/windscribe).
-# - Without S=: stops all containers, logs out ./data/windscribe (best effort), and clears ./data/windscribe + ./data/logs.
+# - With S=<service>: stops/removes that container and clears ./data/instances/<service>/{state,logs} (preserves ./data/windscribe).
+# - Without S=: stops all containers, logs out ./data/windscribe (best effort), and clears ./data/windscribe + ./data/instances.
 clear-data:
 	@if [ -n "$(strip $(TARGET_S))" ]; then \
 		$(COMPOSE) --profile all rm -sf $(TARGET_S) >/dev/null 2>&1 || true; \
 		for svc in $(TARGET_S); do \
-			dir="$(LOGS_DIR)/$$svc"; \
+			dir="$(INSTANCES_DIR)/$$svc"; \
 			if [ -d "$$dir" ]; then \
 				find "$$dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
 					docker run --rm -v "$$dir:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
 					true; \
 			fi; \
 		done; \
-		echo "Cleared logs and container state for: $(TARGET_S) (shared ./data/windscribe preserved)."; \
+		echo "Cleared persisted state and logs for: $(TARGET_S) (shared ./data/windscribe preserved)."; \
 	else \
 		$(COMPOSE) --profile all down >/dev/null 2>&1 || true; \
 		if [ -f "$(WINDSCRIBE_DIR)/.config/Windscribe/Windscribe2.conf" ]; then \
-			mkdir -p "$(LOGS_DIR)/windscribe-auth"; \
+			mkdir -p "$(INSTANCES_DIR)/windscribe-auth/logs"; \
 			$(COMPOSE) --profile auth run --rm -T --entrypoint /usr/local/bin/windscribe-logout windscribe-auth --standalone >/dev/null 2>&1 || true; \
 		fi; \
 		if [ -d "$(CURDIR)/data" ]; then \
@@ -247,8 +247,8 @@ clear-data:
 				docker run --rm -v "$(CURDIR)/data:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
 				true; \
 		fi; \
-		mkdir -p "$(WINDSCRIBE_DIR)" "$(LOGS_DIR)"; \
-		echo "All Windscribe auth data and logs cleared. Run 'make login' and 'make up' to sign in again."; \
+		mkdir -p "$(WINDSCRIBE_DIR)" "$(INSTANCES_DIR)"; \
+		echo "All Windscribe auth, state, and log data cleared. Run 'make login' and 'make up' to sign in again."; \
 	fi
 
 # List Windscribe servers. Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>, S=<service>
@@ -462,7 +462,7 @@ shell:
 	$(COMPOSE) --profile all exec $(EXEC_TTY) -u $(SHELL_USER) "$$svc" /bin/bash
 
 help:
-	@echo "docker-windscribe commands (multi-profile ports 1080-1085, shared auth in ./data/windscribe, logs in ./data/logs/<service>):"
+	@echo "docker-windscribe commands (multi-profile ports 1080-1085, shared auth in ./data/windscribe, per-service state/logs in ./data/instances/<service>/{state,logs}):"
 	@echo "  Profile & service selectors:"
 	@echo "    P=...                   Profile(s), e.g. P=default, P=de, P=\"default de nl\", P=eu, P=us, P=all (default: $(DEFAULT_PROFILE) or COMPOSE_PROFILES)"
 	@echo "    S=...                   Specific service(s): windscribe-default (1080), windscribe-de (1081), windscribe-nl (1082), windscribe-uk (1083), windscribe-fr (1084), windscribe-us (1085)"
@@ -483,7 +483,7 @@ help:
 	@echo "  Shared auth & data:"
 	@echo "    make login              Interactive shared login saved once into ./data/windscribe (supports CAPTCHA & 2FA)"
 	@echo "    make logout             Stop running proxies and revoke the shared session in ./data/windscribe (optional: FIREWALL=on)"
-	@echo "    make clear-data [S=...] Wipe all auth + logs, or only ./data/logs/<S> when S= is set"
+	@echo "    make clear-data [S=...] Wipe all auth/instances, or only ./data/instances/<S> when S= is set"
 	@echo ""
 	@echo "  Fleet checks (run across all running services, or filter with P=/S=):"
 	@echo "    make status             Show Windscribe status per running service"

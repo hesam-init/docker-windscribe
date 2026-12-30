@@ -1,7 +1,7 @@
 # Shared Windscribe proxy stack.
-# All services read your single logged-in session from ./data/windscribe (read-only),
-# keep isolated ephemeral runtime state inside each container, and write Windscribe
-# client/CLI logs to ./data/logs/<service>.
+# All services read your single logged-in session from ./data/windscribe (read-only)
+# and store per-service state (including WireGuard keypairs) and client/CLI logs in
+# ./data/instances/<service>/{state,logs}.
 # Each service sets its own host port (1080-1085), location, and profiles.
 
 x-logging-default: &logging-default
@@ -29,6 +29,7 @@ x-windscribe-env: &windscribe-env
   WINDSCRIBE_AUTO_CONNECT: ${WINDSCRIBE_AUTO_CONNECT:-true}
   WINDSCRIBE_LOCATION: ${WINDSCRIBE_LOCATION:-}
   WINDSCRIBE_PROTOCOL: ${WINDSCRIBE_PROTOCOL:-}
+  WINDSCRIBE_KEYLIMIT: ${WINDSCRIBE_KEYLIMIT:-keep}
   WINDSCRIBE_FIREWALL: ${WINDSCRIBE_FIREWALL:-off}
   WINDSCRIBE_LAN_BYPASS: ${WINDSCRIBE_LAN_BYPASS:-true}
   WINDSCRIBE_LAN_SUBNETS: ${WINDSCRIBE_LAN_SUBNETS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
@@ -80,7 +81,8 @@ services:
       WINDSCRIBE_LOCATION: ${WINDSCRIBE_LOCATION:-Lindenhof}
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-default:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-default/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-default/logs:/data/.local/share/Windscribe/Windscribe2
 
   windscribe-de:
     <<: *windscribe
@@ -91,7 +93,8 @@ services:
       WINDSCRIBE_LOCATION: Wurstchen
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-de:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-de/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-de/logs:/data/.local/share/Windscribe/Windscribe2
 
   windscribe-nl:
     <<: *windscribe
@@ -102,7 +105,8 @@ services:
       WINDSCRIBE_LOCATION: Tulip
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-nl:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-nl/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-nl/logs:/data/.local/share/Windscribe/Windscribe2
 
   windscribe-uk:
     <<: *windscribe
@@ -113,7 +117,8 @@ services:
       WINDSCRIBE_LOCATION: Crumpets
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-uk:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-uk/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-uk/logs:/data/.local/share/Windscribe/Windscribe2
 
   windscribe-fr:
     <<: *windscribe
@@ -124,9 +129,13 @@ services:
       WINDSCRIBE_LOCATION: Jardin
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-fr:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-fr/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-fr/logs:/data/.local/share/Windscribe/Windscribe2
 
   # ── United States (port 1085) ───────────────────────────────────────────────
+  # Defaults to a non-WireGuard protocol (stealth:443) so running all 6 services
+  # (`P=all`) on a single Windscribe account stays within the 5-key WireGuard limit.
+  # Override via WINDSCRIBE_US_PROTOCOL in .env (e.g. wstunnel:443 or wireguard:65142).
   windscribe-us:
     <<: *windscribe
     profiles: ["us", "all"]
@@ -134,9 +143,11 @@ services:
     environment:
       <<: *windscribe-env
       WINDSCRIBE_LOCATION: Empire
+      WINDSCRIBE_PROTOCOL: ${WINDSCRIBE_US_PROTOCOL:-stealth:443}
     volumes:
       - ./data/windscribe:/auth:ro
-      - ./data/logs/windscribe-us:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-us/state:/data/.config/Windscribe
+      - ./data/instances/windscribe-us/logs:/data/.local/share/Windscribe/Windscribe2
 
   # ── Shared Auth (one-shot login/logout via `make login` / `make logout`) ────
   # Only this service reads .env via env_file so credentials never enter
@@ -157,4 +168,4 @@ services:
       PROXY_ENABLED: "false"
     volumes:
       - ./data/windscribe:/data
-      - ./data/logs/windscribe-auth:/data/.local/share/Windscribe/Windscribe2
+      - ./data/instances/windscribe-auth/logs:/data/.local/share/Windscribe/Windscribe2

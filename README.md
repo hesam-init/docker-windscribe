@@ -1,6 +1,6 @@
 # docker-windscribe
 
-Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Fedora** without `systemd`, with multi-profile support across ports **`1080`–`1085`**, a **single shared Windscribe login** in `./data/windscribe`, per-service Windscribe logs in `./data/logs/<service>`, interactive ASCII CAPTCHA login via `make login`, configurable DNF/Docker mirrors, and an integrated **3proxy** mixed HTTP/HTTPS + SOCKS4/SOCKS5 proxy with an `nftables` kill switch.
+Dockerized headless **Windscribe CLI v2** (`windscribe-cli`) running on **Fedora** without `systemd`, with multi-profile support across ports **`1080`–`1085`**, a **single shared Windscribe login** in `./data/windscribe`, persisted per-service state (including WireGuard keypairs) and logs in `./data/instances/<service>/{state,logs}`, interactive ASCII CAPTCHA login via `make login`, configurable DNF/Docker mirrors, and an integrated **3proxy** mixed HTTP/HTTPS + SOCKS4/SOCKS5 proxy with an `nftables` kill switch.
 
 ---
 
@@ -22,16 +22,18 @@ make test-proxy           # Test HTTP & SOCKS5 endpoints for every running profi
 
 ## Multi-Profile Layout (`1080`–`1085`)
 
-All six services share the same Windscribe account from `./data/windscribe` (mounted read-only), keep isolated ephemeral runtime state inside each container, and write Windscribe client/CLI logs to `./data/logs/<service>`:
+All six services share the same Windscribe account from `./data/windscribe` (mounted read-only) and store their own persisted WireGuard keypair/engine config and client/CLI logs in `./data/instances/<service>/{state,logs}`:
 
-| Service / Container | Host Port | Default Location | Profiles |
-|---|---|---|---|
-| `windscribe-default` *(default)* | `1080` (`${PROXY_PORT:-1080}`) | `${WINDSCRIBE_LOCATION:-Lindenhof}` (Zurich, CH) | `default`, `eu`, `all` |
-| `windscribe-de` | `1081` | `Wurstchen` (Frankfurt, DE) | `de`, `eu`, `all` |
-| `windscribe-nl` | `1082` | `Tulip` (Amsterdam, NL) | `nl`, `eu`, `all` |
-| `windscribe-uk` | `1083` | `Crumpets` (London, UK) | `uk`, `eu`, `all` |
-| `windscribe-fr` | `1084` | `Jardin` (Paris, FR) | `fr`, `eu`, `all` |
-| `windscribe-us` | `1085` | `Empire` (New York, US) | `us`, `all` |
+| Service / Container | Host Port | Default Location | Default Protocol | Profiles |
+|---|---|---|---|---|
+| `windscribe-default` *(default)* | `1080` (`${PROXY_PORT:-1080}`) | `${WINDSCRIBE_LOCATION:-Lindenhof}` (Zurich, CH) | `${WINDSCRIBE_PROTOCOL}` | `default`, `eu`, `all` |
+| `windscribe-de` | `1081` | `Wurstchen` (Frankfurt, DE) | `${WINDSCRIBE_PROTOCOL}` | `de`, `eu`, `all` |
+| `windscribe-nl` | `1082` | `Tulip` (Amsterdam, NL) | `${WINDSCRIBE_PROTOCOL}` | `nl`, `eu`, `all` |
+| `windscribe-uk` | `1083` | `Crumpets` (London, UK) | `${WINDSCRIBE_PROTOCOL}` | `uk`, `eu`, `all` |
+| `windscribe-fr` | `1084` | `Jardin` (Paris, FR) | `${WINDSCRIBE_PROTOCOL}` | `fr`, `eu`, `all` |
+| `windscribe-us` | `1085` | `Empire` (New York, US) | `${WINDSCRIBE_US_PROTOCOL:-stealth:443}` | `us`, `all` |
+
+> **WireGuard 5-Key Account Limit:** Windscribe caps each account at **5 active WireGuard keypairs**. Persisting `./data/instances/<service>/state` lets the 5 EU/default containers reuse their WireGuard keys across restarts/recreates without burning new slots, while `windscribe-us` defaults to `stealth:443` (overridable via `WINDSCRIBE_US_PROTOCOL`) so running all 6 services (`P=all`) on a single account stays within the 5-key WireGuard limit.
 
 ### Selective Startup & Teardown
 
@@ -48,16 +50,16 @@ Per-service locations, ports, and optional protocol overrides can be customized 
 
 ---
 
-## Single-Account Shared Auth (`./data/windscribe`) & Logs (`./data/logs/<service>`)
+## Single-Account Shared Auth (`./data/windscribe`) & Per-Instance Data (`./data/instances/<service>/{state,logs}`)
 
-Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as **ASCII art** in an interactive terminal (TTY). Running multiple containers directly on a single read-write `/data` directory risks `Windscribe2.conf.lock` race conditions and config corruption, so shared auth and per-service logs are separated cleanly:
+Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as **ASCII art** in an interactive terminal (TTY). Running multiple containers directly on a single read-write `/data` directory risks `Windscribe2.conf.lock` race conditions and config corruption, while leaving `/data/.config/Windscribe` ephemeral causes every restart to burn a fresh WireGuard keypair against Windscribe's 5-key account limit. Shared auth and per-instance state/logs are separated cleanly:
 
 - **`./data/windscribe`** (mounted read-write at `/data` in `windscribe-auth` and read-only at `/auth` in every proxy container): holds your single authenticated Windscribe session (`.machine-id`, `Windscribe2.conf`, baseline `windscribe_cli.conf`).
-- **`./data/logs/<service>`** (mounted read-write at `/data/.local/share/Windscribe/Windscribe2`): persists each service's Windscribe `client.log` / `cli.log` files (`windscribe-default`, `windscribe-de`, `windscribe-nl`, `windscribe-uk`, `windscribe-fr`, `windscribe-us`, and `windscribe-auth`).
-- **Ephemeral per-container `/data` + smart boot sync**: each proxy container runs its working `/data` ephemerally inside the container. On startup, it syncs `.machine-id`, `Windscribe2.conf` (when missing or when `authHash`/`.machine-id` changes after `make login`), and baseline `windscribe_cli.conf` from `/auth`.
+- **`./data/instances/<service>/state`** (mounted read-write at `/data/.config/Windscribe`): persists each proxy service's `Windscribe2.conf` (including its registered `wireguardConfig` keypair) across `make restart`, `make down && make up`, and same-account re-logins. On startup, `sync_shared_auth()` preserves `Windscribe2.conf` unless `authHash` or `.machine-id` changed (and carries over `wireguardConfig` when re-logging into the same `userId`), while still syncing baseline `windscribe_cli.conf` from `/auth`.
+- **`./data/instances/<service>/logs`** (mounted read-write at `/data/.local/share/Windscribe/Windscribe2`): persists each service's Windscribe `client.log` / `cli.log` files (`windscribe-default`, `windscribe-de`, `windscribe-nl`, `windscribe-uk`, `windscribe-fr`, `windscribe-us`, and `windscribe-auth`).
 - **`make login`**: runs a one-shot auth container against `./data/windscribe` (binding no proxy ports, so it works whether 0 or 6 proxies are running). If proxies are already running, run `make restart` so they pick up the updated session.
 - **`make logout`**: stops all running proxy containers (since Windscribe invalidates the shared `authHash` server-side for all sessions) and logs out `./data/windscribe`.
-- **`make clear-data`**: without `S=`, logs out, stops all containers, and wipes `./data/windscribe` + `./data/logs/*`; with `S=windscribe-de`, stops/removes that container and clears only `./data/logs/windscribe-de` while keeping `./data/windscribe` intact.
+- **`make clear-data`**: without `S=`, logs out, stops all containers, and wipes `./data/windscribe` + `./data/instances/*`; with `S=windscribe-de`, stops/removes that container and clears only `./data/instances/windscribe-de` while keeping `./data/windscribe` intact.
 
 ---
 
@@ -85,7 +87,9 @@ Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as *
 | `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset; only passed to `windscribe-auth`) |
 | `WINDSCRIBE_AUTO_CONNECT` | `true` | Auto-connect on startup when logged in and `WINDSCRIBE_LOCATION` is set |
 | `WINDSCRIBE_LOCATION` | *(per service)* | Default location for `windscribe-default` (falls back to `Lindenhof`); other services set fixed locations in `compose.yaml` (`Wurstchen`, `Tulip`, `Crumpets`, `Jardin`, `Empire`) |
-| `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional default protocol / `protocol:port` shared by all profiles and `make connect` (e.g. `udp:54783`, `wireguard:443`, `stealth:443`) |
+| `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional default protocol / `protocol:port` shared by EU/default profiles and `make connect` (e.g. `udp:54783`, `wireguard:65142`, `stealth:443`) |
+| `WINDSCRIBE_US_PROTOCOL` | `stealth:443` | Protocol override for `windscribe-us` so `P=all` (6 containers) stays within Windscribe's 5-key WireGuard account limit |
+| `WINDSCRIBE_KEYLIMIT` | `keep` | WireGuard key limit policy applied before auto-connect (`keep` = fail safely without evicting other active keys; `delete` = evict oldest account key) |
 | `WINDSCRIBE_FIREWALL` | `off` | Firewall state applied after login (`on` or `off`); sets `FirewallMode=Manual` so Windscribe does not auto-toggle it on connect/disconnect |
 | `WINDSCRIBE_LAN_BYPASS` | `true` | Sets `AllowLANTraffic` so Docker bridge & host proxy access stay reachable |
 | `WINDSCRIBE_LAN_SUBNETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated IPv4 CIDRs routed via the Docker gateway when `WINDSCRIBE_LAN_BYPASS=true` (`none` to disable) |
@@ -153,7 +157,7 @@ Shared CLI options (AmneziaWG presets, custom DNS, split tunneling) can be edite
 | `make profiles` | List all available Compose profiles |
 | `make login` | Interactive shared login into `./data/windscribe` (handles `.env` credentials, ASCII CAPTCHA, 2FA) |
 | `make logout [FIREWALL=on]` | Stop running proxies and revoke the shared session in `./data/windscribe` |
-| `make clear-data [S=...]` | Wipe all auth & logs, or only `./data/logs/<S>` when `S=` is set |
+| `make clear-data [S=...]` | Wipe all auth & instances, or only `./data/instances/<S>` when `S=` is set |
 | `make status [P=...] [S=...]` | Fleet check: show Windscribe status for all running services |
 | `make ip [P=...] [S=...]` | Fleet check: show external IP for all running services |
 | `make test-proxy [P=...] [S=...] [HOST=127.0.0.1]` | Fleet check: test HTTP & SOCKS5 endpoints for all running services |
