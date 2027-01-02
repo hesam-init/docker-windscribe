@@ -1,1 +1,12 @@
-compose
+# Ignore everything in the build context by default, allowing only runtime scripts.
+*
+!scripts/
+!scripts/**
+# Exclude editor/OS junk and any accidental secrets inside scripts/
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.swp
+**/.DS_Store
+**/__pycache__/

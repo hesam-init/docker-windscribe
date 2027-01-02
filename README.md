@@ -30,8 +30,9 @@ make test-proxy     # Verify host HTTP & SOCKS5 traffic exits through the VPN vi
 | `FEDORA_VERSION` | `45` | Fedora base image tag |
 | `DOCKER_REGISTRY` | `docker.arvancloud.ir` | Registry prefix for `fedora:<FEDORA_VERSION>` (empty = Docker Hub) |
 | `FEDORA_MIRROR` | `https://mirror-fedora.pkg.shecan.ir` | Fedora DNF mirror root matching `dl.fedoraproject.org/pub/fedora/linux` (empty = official Fedora repos) |
-| `WINDSCRIBE_VERSION` | `2.25.8` | Release version from [Windscribe/Desktop-App releases](https://github.com/Windscribe/Desktop-App/releases) |
-| `WINDSCRIBE_ARCH` | `amd64` | Fedora `.rpm` architecture (`amd64` or `arm64`) |
+| `WINDSCRIBE_VERSION` | `2.26.9` | Release version from [Windscribe/Desktop-App releases](https://github.com/Windscribe/Desktop-App/releases) |
+| `WINDSCRIBE_ARCH` | *(auto / `TARGETARCH`)* | Optional Fedora `.rpm` architecture override (`amd64` or `arm64`; defaults to BuildKit `TARGETARCH`) |
+| `WINDSCRIBE_SHA256` | *(empty)* | Optional SHA256 checksum verified against the downloaded `.rpm` during build |
 
 ### Runtime & Credentials
 
@@ -56,6 +57,7 @@ make test-proxy     # Verify host HTTP & SOCKS5 traffic exits through the VPN vi
 | Variable | Default | Description |
 |---|---|---|
 | `PROXY_ENABLED` | `true` | Enable the in-container `3proxy` mixed proxy |
+| `PROXY_BIND_ADDR` | `127.0.0.1` | Host bind address for the published proxy port (defaults to loopback; set `0.0.0.0` or LAN IP for LAN clients) |
 | `PROXY_PORT` | `1080` | Proxy port (`1024`–`65535`), published to the host |
 | `PROXY_DNS_RESOLVER` | `10.255.255.1` | DNS resolver(s) 3proxy reaches through the VPN tunnel |
 | `PROXY_MAXCONN` | `512` | Maximum simultaneous connections allowed by 3proxy |
@@ -87,7 +89,7 @@ curl --proxy http://127.0.0.1:1080 https://api.ipify.org      # HTTP/HTTPS
 curl --proxy socks5h://127.0.0.1:1080 https://api.ipify.org   # SOCKS5
 ```
 
-LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080` when `WINDSCRIBE_LAN_BYPASS=true` (configured by `WINDSCRIBE_LAN_SUBNETS`).
+LAN devices (e.g., phones on the same network) can also connect via `<host-lan-ip>:1080` when `PROXY_BIND_ADDR=0.0.0.0` (or your host LAN IP) and `WINDSCRIBE_LAN_BYPASS=true` (configured by `WINDSCRIBE_LAN_SUBNETS`).
 
 3proxy resolves hostnames through the VPN via `PROXY_DNS_RESOLVER` (`10.255.255.1`). Its `nftables` kill switch (`inet proxy_kill_switch`) allows outbound traffic from UID `65532` only through Windscribe's tunnel interfaces (`tun*`, `utun420`, or OpenVPN's `0x4f56` mark) and allows replies to incoming proxy clients. If the VPN tunnel goes down, requests fail closed with zero leaks, regardless of `WINDSCRIBE_FIREWALL`.
 
@@ -115,9 +117,11 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 
 | Command | Description |
 |---|---|
-| `make build` / `make build-no-cache` | Build `windscribe-cli:latest` using `.env` mirrors & version |
+| `make build` / `make build-no-cache` | Build `windscribe-cli:<WINDSCRIBE_VERSION>` using BuildKit & `.env` mirrors |
+| `make clean` | Remove `windscribe-cli:<WINDSCRIBE_VERSION>` |
 | `make up` / `make down` / `make restart` | Start, stop, or restart the container |
-| `make logs` / `make ps` / `make config` | Follow logs, check container status, or validate Compose config |
+| `make logs` / `make ps` | Follow logs or check container status |
+| `make config` / `make config-print` | Validate `compose.yaml` quietly / print resolved Compose config |
 | `make login` | Interactive login (works with container running or stopped; handles `.env` credentials, ASCII CAPTCHA, 2FA) |
 | `make logout [FIREWALL=on]` | Disconnect and log out |
 | `make clear-data` | Log out, stop container, and delete all data in `./data` |

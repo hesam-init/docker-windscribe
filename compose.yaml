@@ -1,0 +1,83 @@
+x-logging-default: &logging-default
+  driver: json-file
+  options:
+    max-size: "2m"
+    max-file: "1"
+
+x-ulimits-default: &ulimits-default
+  nofile:
+    soft: 65536
+    hard: 65536
+
+x-healthcheck-windscribe: &healthcheck-windscribe
+  test: ["CMD", "/usr/local/bin/windscribe-healthcheck"]
+  interval: 30s
+  timeout: 15s
+  retries: 3
+  start_period: 45s
+
+x-windscribe-env: &windscribe-env
+  TZ: ${TZ:-Asia/Tehran}
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  WINDSCRIBE_AUTO_CONNECT: ${WINDSCRIBE_AUTO_CONNECT:-true}
+  WINDSCRIBE_LOCATION: ${WINDSCRIBE_LOCATION:-}
+  WINDSCRIBE_PROTOCOL: ${WINDSCRIBE_PROTOCOL:-}
+  WINDSCRIBE_PROXY: ${WINDSCRIBE_PROXY:-}
+  WINDSCRIBE_FIREWALL: ${WINDSCRIBE_FIREWALL:-off}
+  WINDSCRIBE_LAN_BYPASS: ${WINDSCRIBE_LAN_BYPASS:-true}
+  WINDSCRIBE_LAN_SUBNETS: ${WINDSCRIBE_LAN_SUBNETS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  PROXY_ENABLED: ${PROXY_ENABLED:-true}
+  PROXY_PORT: ${PROXY_PORT:-1080}
+  PROXY_DNS_RESOLVER: ${PROXY_DNS_RESOLVER:-10.255.255.1}
+  PROXY_MAXCONN: ${PROXY_MAXCONN:-512}
+
+x-windscribe: &windscribe
+  build:
+    context: ./docker
+    dockerfile: Dockerfile
+    args:
+      FEDORA_VERSION: ${FEDORA_VERSION:-45}
+      DOCKER_REGISTRY: ${DOCKER_REGISTRY:-}
+      FEDORA_MIRROR: ${FEDORA_MIRROR:-}
+      WINDSCRIBE_VERSION: ${WINDSCRIBE_VERSION:-2.26.9}
+      WINDSCRIBE_ARCH: ${WINDSCRIBE_ARCH:-}
+      WINDSCRIBE_SHA256: ${WINDSCRIBE_SHA256:-}
+  image: windscribe-cli:${WINDSCRIBE_VERSION:-2.26.9}
+  init: true
+  stop_signal: SIGTERM
+  stop_grace_period: 10s
+  logging: *logging-default
+  restart: unless-stopped
+  cap_add:
+    - NET_ADMIN
+  devices:
+    - /dev/net/tun:/dev/net/tun
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  sysctls:
+    - net.ipv4.ip_forward=1
+    - net.ipv4.conf.all.src_valid_mark=1
+  ulimits: *ulimits-default
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+        pids: 256
+  healthcheck: *healthcheck-windscribe
+
+services:
+  windscribe:
+    <<: *windscribe
+    container_name: windscribe
+    # Note: `format: raw` is omitted for compatibility with Docker Compose < 2.30
+    # (escape literal `$` in `.env` passwords as `$$` if needed).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *windscribe-env
+    volumes:
+      - ./data:/data
+    ports:
+      - "${PROXY_BIND_ADDR:-127.0.0.1}:${PROXY_PORT:-1080}:${PROXY_PORT:-1080}"

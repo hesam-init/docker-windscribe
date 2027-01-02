@@ -1,10 +1,9 @@
-# Builds the Windscribe CLI image with plain `docker build` and manages the container & CLI.
-# `docker compose build` is not used: Compose builds through bake, which refuses `network: host`
-# unless explicitly allowed.
+# Builds the Windscribe CLI image with BuildKit (`DOCKER_BUILDKIT=1 docker build`) and manages
+# the container & CLI.
+# `docker compose build` is also supported; `make build` defaults to `--network host` so local host
+# proxies/mirrors work cleanly without Buildx Bake entitlement errors.
 #
 # Run `make help` for the full list of commands and options.
-
-export PWD := $(CURDIR)
 
 # Safely read individual non-secret keys from .env without `include` so passwords
 # containing `#` or `$` are never interpreted by GNU Make.
@@ -13,27 +12,30 @@ env_val = $(shell [ -f .env ] && awk -F= -v k="$(1)" '$$1==k {sub(/^[^=]*=/,"");
 FEDORA_VERSION        ?= $(or $(strip $(call env_val,FEDORA_VERSION)),45)
 DOCKER_REGISTRY       ?= $(strip $(call env_val,DOCKER_REGISTRY))
 FEDORA_MIRROR         ?= $(strip $(call env_val,FEDORA_MIRROR))
-WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8)
-WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
+WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.26.9)
+WINDSCRIBE_ARCH       ?= $(strip $(call env_val,WINDSCRIBE_ARCH))
+WINDSCRIBE_SHA256     ?= $(strip $(call env_val,WINDSCRIBE_SHA256))
 PROXY_PORT            ?= $(or $(strip $(call env_val,PROXY_PORT)),1080)
 WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
 WINDSCRIBE_PROXY_SET  ?= $(or $(if $(strip $(WINDSCRIBE_PROXY)),1),$(shell [ -f .env ] && awk -F= '$$1=="WINDSCRIBE_PROXY" {sub(/^[^=]*=/,""); sub(/\r$$/,""); gsub(/^[[:space:]]+|[[:space:]]+$$/,""); if (length($$0) > 0) print "1"; exit}' .env))
 
-export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH
+export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH WINDSCRIBE_SHA256
 
 ARGS ?=
-IMAGE := windscribe-cli:latest
+IMAGE := windscribe-cli:$(WINDSCRIBE_VERSION)
 DOCKER_DIR := docker
-DOCKER_BUILD := docker build --network host \
+DOCKER_BUILD_NETWORK ?= host
+DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build --network $(DOCKER_BUILD_NETWORK) \
 	--build-arg FEDORA_VERSION="$(FEDORA_VERSION)" \
 	--build-arg DOCKER_REGISTRY="$(DOCKER_REGISTRY)" \
 	--build-arg FEDORA_MIRROR="$(FEDORA_MIRROR)" \
 	--build-arg WINDSCRIBE_VERSION="$(WINDSCRIBE_VERSION)" \
-	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" $(ARGS)
+	--build-arg WINDSCRIBE_ARCH="$(WINDSCRIBE_ARCH)" \
+	--build-arg WINDSCRIBE_SHA256="$(WINDSCRIBE_SHA256)" $(ARGS)
 
 COMPOSE_BIN ?= $(shell docker compose version >/dev/null 2>&1 && echo 'docker compose' || echo docker-compose)
 COMPOSE_PROJECT ?= docker-windscribe
-COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f docker-compose.yml
+COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f compose.yaml
 SERVICE ?= windscribe
 EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
 
@@ -68,7 +70,7 @@ else
 SHELL_USER ?= windscribe
 endif
 
-.PHONY: all build build-no-cache clean up down restart logs ps config \
+.PHONY: all build build-no-cache clean up down restart logs ps config config-print \
         login logout clear-data servers servers-ping status connect disconnect \
         firewall protocols ports ip ip-rotate ip-fav ip-unfav amneziawg keylimit \
         test-proxy cli shell help
@@ -102,6 +104,10 @@ ps:
 	$(COMPOSE) ps
 
 config:
+	$(COMPOSE) config --quiet && echo "Compose configuration is valid."
+
+# Prints resolved config (includes values loaded from .env)
+config-print:
 	$(COMPOSE) config
 
 # Interactive login: uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set,
@@ -113,7 +119,7 @@ login:
 	if [ -n "$$cid" ] && [ "$$(docker inspect -f '{{.State.Running}}' "$$cid" 2>/dev/null)" = "true" ]; then \
 		$(COMPOSE) exec -it $(SERVICE) /usr/local/bin/windscribe-login; \
 	else \
-		$(COMPOSE) run --rm --no-deps -it $(SERVICE) /usr/local/bin/windscribe-login --standalone; \
+		$(COMPOSE) run --rm --no-deps -it --entrypoint /usr/local/bin/windscribe-login $(SERVICE) --standalone; \
 	fi
 
 # Disconnect + logout. Pass FIREWALL=on to keep the firewall enabled after logout.
@@ -271,7 +277,9 @@ help:
 	@echo "    make build-no-cache     Rebuild ignoring Docker cache"
 	@echo "    make clean              Remove $(IMAGE)"
 	@echo "    make up / down / restart"
-	@echo "    make logs / ps / config"
+	@echo "    make logs / ps"
+	@echo "    make config             Validate compose.yaml quietly (safe, no credential output)"
+	@echo "    make config-print       Print the resolved compose config (includes .env values)"
 	@echo ""
 	@echo "  Auth & data:"
 	@echo "    make login              Interactive login (works with or without running container; supports CAPTCHA & 2FA)"
