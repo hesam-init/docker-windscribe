@@ -37,7 +37,10 @@ COMPOSE_BIN ?= $(shell docker compose version >/dev/null 2>&1 && echo 'docker co
 COMPOSE_PROJECT ?= docker-windscribe
 COMPOSE = $(COMPOSE_BIN) -p $(COMPOSE_PROJECT) -f compose.yaml
 SERVICE ?= windscribe
+AUTH_SERVICE ?= windscribe-auth
+WS_STATE_CONF ?= data/.config/Windscribe/Windscribe2.conf
 EXEC_TTY := $(shell [ -t 0 ] && echo "" || echo "-T")
+CHECK_SAVED_AUTH = [ -f "$(WS_STATE_CONF)" ] && auth_hash=$$(awk '/^[[:space:]]*\[.*\][[:space:]]*$$/{s=$$0; sub(/^[[:space:]]*\[/,"",s); sub(/\][[:space:]]*$$/,"",s); in_sec=(s=="General"); next} in_sec && /^[[:space:]]*authHash[[:space:]]*=/{v=$$0; sub(/^[^=]*=/,"",v); sub(/\r$$/,"",v); gsub(/^[[:space:]]+|[[:space:]]+$$/,"",v); print v; exit}' "$(WS_STATE_CONF)") && [ -n "$$auth_hash" ] && [ "$$auth_hash" != '""' ] && [ "$$auth_hash" != "@Invalid()" ]
 
 # Optional arguments for CLI targets
 LOC ?=
@@ -88,11 +91,16 @@ clean:
 	docker image rm $(IMAGE)
 
 up:
+	@if ! ( $(CHECK_SAVED_AUTH) ); then \
+		echo "Error: You are not logged in to Windscribe (no saved session found in $(WS_STATE_CONF))." >&2; \
+		echo "Please run 'make login' first before starting the container with 'make up'." >&2; \
+		exit 1; \
+	fi
 	mkdir -p data
 	$(COMPOSE) up -d
 
 down:
-	$(COMPOSE) down
+	$(COMPOSE) --profile auth down
 
 restart:
 	$(COMPOSE) restart
@@ -104,40 +112,59 @@ ps:
 	$(COMPOSE) ps
 
 config:
-	$(COMPOSE) config --quiet && echo "Compose configuration is valid."
+	$(COMPOSE) --profile auth config --quiet && echo "Compose configuration is valid."
 
 # Prints resolved config (includes values loaded from .env)
 config-print:
-	$(COMPOSE) config
+	$(COMPOSE) --profile auth config
 
-# Interactive login: uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set,
-# prompts otherwise, and renders ASCII CAPTCHA / 2FA prompts in the terminal.
-# Works whether the container is already running (`exec`) or stopped (`run --rm`).
+# Interactive login via the dedicated windscribe-auth container.
+# Uses WINDSCRIBE_USERNAME / WINDSCRIBE_PASSWORD from .env if set, prompts otherwise,
+# and renders ASCII CAPTCHA / 2FA prompts in the terminal.
 login:
 	@mkdir -p data
 	@cid=$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null); \
-	if [ -n "$$cid" ] && [ "$$(docker inspect -f '{{.State.Running}}' "$$cid" 2>/dev/null)" = "true" ]; then \
-		$(COMPOSE) exec -it $(SERVICE) /usr/local/bin/windscribe-login; \
-	else \
-		$(COMPOSE) run --rm --no-deps -it --entrypoint /usr/local/bin/windscribe-login $(SERVICE) --standalone; \
+	if [ -n "$$cid" ]; then \
+		state=$$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' "$$cid" 2>/dev/null || true); \
+		case "$$state" in \
+			*true*) \
+				echo "Error: Container '$(SERVICE)' is currently running or restarting." >&2; \
+				echo "Check 'make status', or run 'make logout' / 'make down' before running 'make login'." >&2; \
+				exit 1 ;; \
+		esac; \
 	fi
+	$(COMPOSE) --profile auth run --rm --no-deps $(EXEC_TTY) $(AUTH_SERVICE)
 
-# Disconnect + logout. Pass FIREWALL=on to keep the firewall enabled after logout.
+# Disconnect, log out, and stop the container (or log out via windscribe-auth if stopped).
 logout:
-	$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec logout $(FIREWALL)
+	@cid=$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null); \
+	if [ -n "$$cid" ] && [ "$$(docker inspect -f '{{.State.Running}}' "$$cid" 2>/dev/null)" = "true" ]; then \
+		$(COMPOSE) exec $(EXEC_TTY) $(SERVICE) /usr/local/bin/windscribe-exec logout $(FIREWALL); \
+		$(COMPOSE) --profile auth down; \
+		echo "Logged out and stopped '$(SERVICE)'. Run 'make login' before starting again with 'make up'."; \
+	else \
+		if [ -n "$$cid" ]; then \
+			$(COMPOSE) --profile auth down; \
+		fi; \
+		if ( $(CHECK_SAVED_AUTH) ); then \
+			$(COMPOSE) --profile auth run --rm --no-deps $(EXEC_TTY) $(AUTH_SERVICE) --logout; \
+		else \
+			echo "Already logged out (no saved Windscribe session found in ./data)."; \
+		fi; \
+	fi
 
 # Log out (best effort), stop container, and wipe all persisted credentials/config/data.
 clear-data:
 	-@if [ -n "$$($(COMPOSE) ps -q $(SERVICE) 2>/dev/null)" ]; then \
 		$(COMPOSE) exec -T $(SERVICE) /usr/local/bin/windscribe-exec logout >/dev/null 2>&1 || true; \
-		$(COMPOSE) down; \
+		$(COMPOSE) --profile auth down; \
 	fi
 	@if [ -d data ]; then \
 		find data -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
 			docker run --rm -v "$(CURDIR)/data:/data" --entrypoint /bin/sh $(IMAGE) -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +' 2>/dev/null || \
 			true; \
 	fi
-	@echo "Windscribe data cleared. Run 'make up' and 'make login' to sign in again."
+	@echo "Windscribe data cleared. Run 'make login' and 'make up' to sign in again."
 
 # List Windscribe servers. Optional: TYPE=fav|static, PRO=true|false, FILTER=<pattern>
 servers:
@@ -276,14 +303,14 @@ help:
 	@echo "    make build              Build $(IMAGE) (FEDORA_VERSION=$(FEDORA_VERSION), WINDSCRIBE_VERSION=$(WINDSCRIBE_VERSION))"
 	@echo "    make build-no-cache     Rebuild ignoring Docker cache"
 	@echo "    make clean              Remove $(IMAGE)"
-	@echo "    make up / down / restart"
+	@echo "    make up / down / restart  Start (requires prior login), stop, or restart windscribe"
 	@echo "    make logs / ps"
 	@echo "    make config             Validate compose.yaml quietly (safe, no credential output)"
 	@echo "    make config-print       Print the resolved compose config (includes .env values)"
 	@echo ""
 	@echo "  Auth & data:"
-	@echo "    make login              Interactive login (works with or without running container; supports CAPTCHA & 2FA)"
-	@echo "    make logout             Log out (optional: FIREWALL=on)"
+	@echo "    make login              Interactive login via windscribe-auth container (supports CAPTCHA & 2FA)"
+	@echo "    make logout             Log out and stop windscribe (or log out via windscribe-auth if stopped)"
 	@echo "    make clear-data         Log out, stop container, and wipe ./data credentials & config"
 	@echo ""
 	@echo "  VPN & proxy operations:"

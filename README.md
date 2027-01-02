@@ -11,8 +11,8 @@ cp .env.example .env
 # Edit .env to configure mirrors, version, optional credentials, and proxy settings
 
 make build
-make login          # Works before or after `make up`; uses .env credentials if set, prompts for CAPTCHA / 2FA
-make up
+make login          # Authenticates via dedicated windscribe-auth container (required before `make up`)
+make up             # Starts windscribe + 3proxy (refuses to start if not logged in)
 make servers        # Browse available locations
 make connect LOC=best
 make status
@@ -68,11 +68,13 @@ make test-proxy     # Verify host HTTP & SOCKS5 traffic exits through the VPN vi
 
 Modern `windscribe-cli` refuses to run as `root` and renders login CAPTCHAs as **ASCII art** in an interactive terminal (TTY):
 
-- If no saved session exists during container startup, the container **stays running** cleanly without crash-looping until you authenticate.
-- Run `make login` **either before or after `make up`**:
-  - If the container is already running, it attaches an interactive terminal (`docker compose exec -it`).
-  - If the container is stopped, it runs a temporary one-shot container (`docker compose run --rm`) that saves your authenticated session into `./data`.
+- Authentication is isolated in a dedicated one-shot **`windscribe-auth`** Compose service (`profiles: [auth]`, `restart: "no"`, `PROXY_ENABLED=false`, `WINDSCRIBE_AUTO_CONNECT=false`, no published ports).
+- Run `make login` **before `make up`**:
+  - `make login` launches an ephemeral `windscribe-auth` container (`docker compose --profile auth run --rm --no-deps windscribe-auth`) that saves your authenticated session into `./data`.
   - It automatically passes `WINDSCRIBE_USERNAME` / `WINDSCRIBE_PASSWORD` from `.env` if defined (or prompts for them) and lets you solve the ASCII CAPTCHA or 2FA code directly.
+  - To avoid concurrent writes to `./data`, `make login` refuses to run while `windscribe` is running (run `make logout` or `make down` first).
+- `make up` checks `./data` for a saved Windscribe session and **refuses to start** `windscribe` if you are not logged in. As a defense-in-depth guard, `windscribe-entrypoint` also exits immediately before starting `3proxy` if launched directly without a valid session.
+- `make logout` logs out and stops `windscribe` (or runs `windscribe-auth --logout` if `windscribe` is already stopped).
 - Auth tokens, CLI preferences, and `.machine-id` persist in `./data`, so container restarts and image rebuilds preserve your session without re-entering CAPTCHAs.
 - Run `make clear-data` anytime to log out, stop the container, and wipe all stored credentials and settings in `./data`.
 
@@ -119,11 +121,11 @@ Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS
 |---|---|
 | `make build` / `make build-no-cache` | Build `windscribe-cli:<WINDSCRIBE_VERSION>` using BuildKit & `.env` mirrors |
 | `make clean` | Remove `windscribe-cli:<WINDSCRIBE_VERSION>` |
-| `make up` / `make down` / `make restart` | Start, stop, or restart the container |
+| `make up` / `make down` / `make restart` | Start (requires prior `make login`), stop, or restart `windscribe` |
 | `make logs` / `make ps` | Follow logs or check container status |
-| `make config` / `make config-print` | Validate `compose.yaml` quietly / print resolved Compose config |
-| `make login` | Interactive login (works with container running or stopped; handles `.env` credentials, ASCII CAPTCHA, 2FA) |
-| `make logout [FIREWALL=on]` | Disconnect and log out |
+| `make config` / `make config-print` | Validate `compose.yaml` quietly / print resolved Compose config (including `windscribe-auth`) |
+| `make login` | Interactive login via the dedicated `windscribe-auth` container (handles `.env` credentials, ASCII CAPTCHA, 2FA) |
+| `make logout` | Disconnect, log out, and stop `windscribe` (or log out via `windscribe-auth` if stopped) |
 | `make clear-data` | Log out, stop container, and delete all data in `./data` |
 | `make servers [TYPE=fav\|static] [PRO=true\|false] [FILTER=US]` | List available Windscribe locations (filter Pro / non-Pro with `PRO`) |
 | `make servers-ping [PRO=true\|false] [FILTER=US] [AVAILABLE=true] [SORT=ping\|name]` | List Windscribe servers with live host-side ping latency (fastest first by default) |

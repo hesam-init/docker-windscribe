@@ -5,6 +5,7 @@ WS_USER="windscribe"
 WS_HOME="/data"
 WS_CONF_DIR="${WS_HOME}/.config/Windscribe"
 WS_CONF="${WS_CONF_DIR}/windscribe_cli.conf"
+WS_STATE_CONF="${WS_CONF_DIR}/Windscribe2.conf"
 
 PROXY_UID=65532
 PROXY_GID=65532
@@ -70,25 +71,12 @@ ws_status_field() {
 	'
 }
 
-# Wait for an already-running container's Windscribe engine IPC to become responsive.
-wait_for_engine_ipc() {
-	local timeout=${1:-20}
-	local max_polls i
-
-	if [[ ! $timeout =~ ^[0-9]+$ ]] || ((timeout < 1)); then
-		timeout=20
-	fi
-	max_polls=$((timeout * 2))
-
-	for ((i = 0; i < max_polls; i++)); do
-		if run_ws_cli status >/dev/null 2>&1; then
-			return 0
-		fi
-		sleep 0.5
-	done
-
-	err "Timed out waiting for Windscribe engine IPC to become ready"
-	return 1
+# Return 0 if Windscribe2.conf contains a non-empty persisted authHash.
+has_saved_auth_session() {
+	local auth_hash
+	auth_hash=$(ini_get_key "$WS_STATE_CONF" "General" "authHash")
+	auth_hash=$(trim_whitespace "$auth_hash")
+	[[ -n $auth_hash && $auth_hash != '""' && $auth_hash != "@Invalid()" ]]
 }
 
 # Wait for Windscribe's transient login state ("Logging in" / "Logging out")
@@ -752,6 +740,15 @@ cleanup_stale_runtime() {
 	rdir=$(ws_runtime_dir)
 	rm -f /var/run/windscribe/helper.sock /var/run/windscribe/app.lock /var/run/windscribe/ovpn-mgmt.sock
 	rm -f "${rdir}/windscribe.lock" "${rdir}/windscribe-localipc.sock"
+}
+
+# Shared container bootstrap for both windscribe and windscribe-auth.
+bootstrap_windscribe_runtime() {
+	ensure_tun_device
+	setup_runtime_user
+	ensure_machine_id
+	cleanup_stale_runtime
+	sync_windscribe_conf
 }
 
 start_helper() {

@@ -26,6 +26,12 @@ status_out=$(/usr/local/bin/windscribe-exec status 2>&1) || {
 	exit 1
 }
 
+login_line=$(printf '%s\n' "$status_out" | awk -F: '$1 == "Login" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit }')
+if [[ $login_line != "Logged in" ]]; then
+	err "Windscribe is not logged in (Login: ${login_line:-unknown})"
+	exit 1
+fi
+
 conn_line=$(printf '%s\n' "$status_out" | awk -F: '$1 == "Connection" { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }')
 inet_line=$(printf '%s\n' "$status_out" | awk -F: '$1 == "Internet" { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }')
 

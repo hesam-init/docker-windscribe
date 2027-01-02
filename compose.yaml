@@ -81,3 +81,21 @@ services:
       - ./data:/data
     ports:
       - "${PROXY_BIND_ADDR:-127.0.0.1}:${PROXY_PORT:-1080}:${PROXY_PORT:-1080}"
+
+  windscribe-auth:
+    <<: *windscribe
+    profiles:
+      - auth
+    entrypoint: ["/usr/local/bin/windscribe-login"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *windscribe-env
+      WINDSCRIBE_AUTO_CONNECT: "false"
+      PROXY_ENABLED: "false"
+    volumes:
+      - ./data:/data

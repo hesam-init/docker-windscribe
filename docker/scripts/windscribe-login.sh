@@ -4,33 +4,36 @@ set -Eeuo pipefail
 # shellcheck source=lib/common.sh
 source /usr/local/lib/docker-windscribe/common.sh
 
-main() {
-	local standalone=0
-	if [[ ${1:-} == "--standalone" ]] || {
-		! pgrep -f '^/opt/windscribe/Windscribe' >/dev/null 2>&1 &&
-			! pgrep -f '/usr/local/bin/windscribe-entrypoint([[:space:]]|$)' >/dev/null 2>&1
-	}; then
-		standalone=1
-	fi
+usage() {
+	printf 'Usage: %s [login|--login|logout|--logout]\n' "$(basename "$0")" >&2
+}
 
-	if ((standalone)); then
-		trap 'stop_daemons' EXIT
-		trap 'exit 130' INT
-		trap 'exit 143' TERM
+do_logout() {
+	local login_state=""
+	wait_for_login_settled login_state || true
 
-		log "Container is not running; starting temporary Windscribe daemons for login..."
-		ensure_tun_device
-		setup_runtime_user
-		ensure_machine_id
-		cleanup_stale_runtime
-		sync_windscribe_conf
-		start_helper
-		start_engine
-	elif ! run_ws_cli status >/dev/null 2>&1; then
-		log "Waiting for running container's Windscribe engine to finish starting..."
-		wait_for_engine_ipc
-	fi
+	case "$login_state" in
+	"Logged in")
+		log "Logging out of Windscribe..."
+		run_ws_cli logout
+		stop_daemons
+		log "Logged out of Windscribe and cleared saved session from /data."
+		;;
+	"Logging in" | "Logging out")
+		err "Windscribe is still transitioning ('${login_state}'). Retry in a moment."
+		exit 1
+		;;
+	*)
+		if has_saved_auth_session; then
+			run_ws_cli logout >/dev/null 2>&1 || true
+		fi
+		stop_daemons
+		log "Already logged out of Windscribe."
+		;;
+	esac
+}
 
+do_login() {
 	if [[ ! -t 0 ]]; then
 		warn "Stdin is not a TTY; interactive prompts (CAPTCHA / 2FA) require 'make login' in a terminal."
 	fi
@@ -38,10 +41,11 @@ main() {
 	local login_state=""
 	wait_for_login_settled login_state || true
 	if [[ $login_state == "Logged in" ]]; then
+		stop_daemons
 		log "Already logged in to Windscribe. Run 'make logout' first if you want to switch accounts."
 		exit 0
 	elif [[ $login_state == "Logging in" || $login_state == "Logging out" ]]; then
-		warn "Windscribe is still transitioning ('${login_state}'). Check 'make status' or retry in a moment."
+		err "Windscribe is still transitioning ('${login_state}'). Retry in a moment."
 		exit 1
 	fi
 
@@ -57,18 +61,55 @@ main() {
 		run_ws_cli login
 	fi
 
-	if ((standalone)); then
-		log "Login saved to /data. Start the container with 'make up'."
-	else
-		apply_vpn_preferences
+	login_state=""
+	wait_for_login_settled login_state || true
+	if [[ $login_state != "Logged in" ]]; then
+		err "Windscribe login did not complete (state: '${login_state:-unknown}')."
+		exit 1
+	fi
 
-		local auto_connect
-		auto_connect=$(normalize_bool "${WINDSCRIBE_AUTO_CONNECT:-true}") || auto_connect="false"
-		if [[ $auto_connect == "true" && -n ${WINDSCRIBE_LOCATION:-} ]]; then
-			auto_connect_if_configured
-		else
-			log "Login complete. Next: run 'make servers', 'make connect LOC=best', and 'make status'."
-		fi
+	stop_daemons
+	if ! has_saved_auth_session; then
+		err "Login succeeded, but no persisted session (authHash) was written to ${WS_STATE_CONF}."
+		exit 1
+	fi
+
+	log "Login saved to /data. Start the container with 'make up'."
+}
+
+main() {
+	local action="login"
+	case "${1:-}" in
+	"" | login | --login)
+		action="login"
+		;;
+	logout | --logout)
+		action="logout"
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	*)
+		err "Unknown option '$1'"
+		usage
+		exit 2
+		;;
+	esac
+
+	trap 'stop_daemons' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+
+	log "Starting Windscribe auth helper and engine..."
+	bootstrap_windscribe_runtime
+	start_helper
+	start_engine
+
+	if [[ $action == "logout" ]]; then
+		do_logout
+	else
+		do_login
 	fi
 }
 

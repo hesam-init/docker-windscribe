@@ -94,7 +94,7 @@ def load_inventory(conf_path):
     if not os.path.isfile(conf_path):
         raise FileNotFoundError(
             f"Windscribe server inventory not found in {conf_path}. "
-            "Run 'make up' and 'make login' first."
+            "Run 'make login' and 'make up' first."
         )
 
     wsnet_raw = None
