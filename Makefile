@@ -17,6 +17,7 @@ WINDSCRIBE_VERSION    ?= $(or $(strip $(call env_val,WINDSCRIBE_VERSION)),2.25.8
 WINDSCRIBE_ARCH       ?= $(or $(strip $(call env_val,WINDSCRIBE_ARCH)),amd64)
 PROXY_PORT            ?= $(or $(strip $(call env_val,PROXY_PORT)),1080)
 WINDSCRIBE_PROTOCOL   ?= $(strip $(call env_val,WINDSCRIBE_PROTOCOL))
+WINDSCRIBE_PROXY_SET  ?= $(or $(if $(strip $(WINDSCRIBE_PROXY)),1),$(shell [ -f .env ] && awk -F= '$$1=="WINDSCRIBE_PROXY" {sub(/^[^=]*=/,""); sub(/\r$$/,""); gsub(/^[[:space:]]+|[[:space:]]+$$/,""); if (length($$0) > 0) print "1"; exit}' .env))
 
 export FEDORA_VERSION DOCKER_REGISTRY FEDORA_MIRROR WINDSCRIBE_VERSION WINDSCRIBE_ARCH
 
@@ -42,6 +43,8 @@ PROTO ?=
 STATIC ?=
 ifeq ($(origin PROTO),command line)
 CONNECT_PROTO := $(strip $(PROTO))
+else ifneq ($(strip $(WINDSCRIBE_PROXY_SET)),)
+CONNECT_PROTO := $(shell printf '%s\n' "$(strip $(or $(PROTO),$(WINDSCRIBE_PROTOCOL)))" | awk '{p=tolower($$0); if (p ~ /^tcp:[1-9][0-9]*$$/) {split(p,a,":"); if (a[2]+0 >= 1 && a[2]+0 <= 65535) {print p; exit}} print "tcp:443"}')
 else
 CONNECT_PROTO := $(or $(strip $(PROTO)),$(strip $(WINDSCRIBE_PROTOCOL)))
 endif

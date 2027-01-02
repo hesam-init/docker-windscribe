@@ -43,7 +43,8 @@ make test-proxy     # Verify host HTTP & SOCKS5 traffic exits through the VPN vi
 | `WINDSCRIBE_PASSWORD` | *(empty)* | Optional Windscribe password (prompted during `make login` if unset) |
 | `WINDSCRIBE_AUTO_CONNECT` | `true` | Auto-connect on startup/login when `WINDSCRIBE_LOCATION` is set |
 | `WINDSCRIBE_LOCATION` | *(empty)* | Auto-connect location (e.g. `best`, `US`, `Toronto`, `"New York"`) |
-| `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional protocol / `protocol:port` used by auto-connect and `make connect` (e.g. `udp:54783`, `wireguard`, `stealth:443`) |
+| `WINDSCRIBE_PROTOCOL` | *(empty)* | Optional protocol / `protocol:port` used by auto-connect and `make connect` (e.g. `udp:54783`, `wireguard`, `stealth:443`); automatically switches to `tcp:443` when `WINDSCRIBE_PROXY` is set (explicit `tcp:<port>` is preserved) |
+| `WINDSCRIBE_PROXY` | *(empty)* | Optional upstream proxy URL for Windscribe itself (`[http\|socks\|socks5]://[user:pass@]host:port`, e.g. `http://host.docker.internal:2080`); domains (including `host.docker.internal` via `host-gateway`) resolve to IPv4 on startup, automatically switching Windscribe to TCP mode (clears to `ProxyMode=None` & `ConnectionMode=Auto` when unset) |
 | `WINDSCRIBE_FIREWALL` | `off` | Firewall state applied after login (`on` or `off`); sets `FirewallMode=Manual` so Windscribe does not auto-toggle it on connect/disconnect |
 | `WINDSCRIBE_LAN_BYPASS` | `true` | Sets `AllowLANTraffic` so Docker bridge & host proxy access stay reachable |
 | `WINDSCRIBE_LAN_SUBNETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma-separated IPv4 CIDRs routed via the Docker gateway when `WINDSCRIBE_LAN_BYPASS=true` (`none` to disable) |
@@ -106,7 +107,7 @@ services:
 
 ### 3. Advanced Preferences (`windscribe_cli.conf`)
 
-Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `windscribe-entrypoint` only updates the managed LAN-bypass, built-in proxy, and (when `WINDSCRIBE_FIREWALL` is `on`/`off`) `FirewallMode` keys on boot without overwriting your custom settings.
+Additional Windscribe CLI options (AmneziaWG anti-censorship presets, custom DNS, split tunneling) can be edited directly in `./data/.config/Windscribe/windscribe_cli.conf`. Changes reload automatically on save, and `windscribe-entrypoint` only updates the managed LAN-bypass, built-in proxy, upstream proxy (and TCP protocol mode when `WINDSCRIBE_PROXY` is set), and (when `WINDSCRIBE_FIREWALL` is `on`/`off`) `FirewallMode` keys on boot without overwriting your custom settings.
 
 ---
 

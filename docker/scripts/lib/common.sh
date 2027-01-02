@@ -148,6 +148,38 @@ normalize_bool() {
 	esac
 }
 
+trim_whitespace() {
+	local val=$1
+	val=${val#"${val%%[![:space:]]*}"}
+	val=${val%"${val##*[![:space:]]}"}
+	printf '%s\n' "$val"
+}
+
+# Read key from [section] of an INI file (prints nothing if absent).
+ini_get_key() {
+	local file=$1
+	local section=$2
+	local key=$3
+	[[ -f $file ]] || return 0
+
+	awk -v sec="$section" -v k="$key" '
+		/^[[:space:]]*\[.*\][[:space:]]*$/ {
+			line_sec = $0
+			sub(/^[[:space:]]*\[/, "", line_sec)
+			sub(/\][[:space:]]*$/, "", line_sec)
+			in_sec = (line_sec == sec)
+			next
+		}
+		in_sec && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+			val = $0
+			sub(/^[^=]*=/, "", val)
+			sub(/\r$/, "", val)
+			print val
+			exit
+		}
+	' "$file"
+}
+
 # Idempotently upsert key=value inside [section] of an INI file, preserving all other keys.
 ini_set_key() {
 	local file=$1
@@ -159,8 +191,9 @@ ini_set_key() {
 	mkdir -p "$(dirname "$file")"
 	[[ -f $file ]] || : >"$file"
 
-	awk -v sec="$section" -v k="$key" -v v="$value" '
+	INI_VAL="$value" awk -v sec="$section" -v k="$key" '
 		BEGIN {
+			v = ENVIRON["INI_VAL"]
 			in_sec = 0
 			sec_found = 0
 			key_written = 0
@@ -204,16 +237,169 @@ ini_set_key() {
 	' "$file" >"$tmp" && mv "$tmp" "$file"
 }
 
+is_valid_ipv4() {
+	local addr=$1
+	local o1 o2 o3 o4
+	[[ $addr =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+	o1=${BASH_REMATCH[1]}
+	o2=${BASH_REMATCH[2]}
+	o3=${BASH_REMATCH[3]}
+	o4=${BASH_REMATCH[4]}
+	((10#$o1 <= 255 && 10#$o2 <= 255 && 10#$o3 <= 255 && 10#$o4 <= 255))
+}
+
+# Parse WINDSCRIBE_PROXY ([http|socks|socks5]://[user:pass@]host:port) into nameref outputs.
+parse_upstream_proxy() {
+	local raw
+	local -n _out_mode=$2
+	local -n _out_host=$3
+	local -n _out_port=$4
+	local -n _out_user=$5
+	local -n _out_pass=$6
+
+	raw=$(trim_whitespace "$1")
+	if [[ -z $raw ]]; then
+		err "WINDSCRIBE_PROXY is empty"
+		return 1
+	fi
+
+	local scheme="http" rest="$raw" mode="" creds="" hostport="" user="" pass="" host="" port=""
+	if [[ $rest == *"://"* ]]; then
+		scheme=${rest%%://*}
+		scheme=${scheme,,}
+		rest=${rest#*://}
+	fi
+
+	case "$scheme" in
+	http)
+		mode="HTTP"
+		;;
+	socks | socks5 | socks5h | socks4 | socks4a)
+		mode="SOCKS"
+		;;
+	*)
+		err "Unsupported WINDSCRIBE_PROXY scheme '${scheme}' (expected http, socks, or socks5)"
+		return 1
+		;;
+	esac
+
+	# Strip optional trailing path (e.g. http://host.docker.internal:2080/)
+	rest=${rest%%/*}
+	if [[ -z $rest ]]; then
+		err "Invalid WINDSCRIBE_PROXY (missing host:port)"
+		return 1
+	fi
+
+	if [[ $rest == *"@"* ]]; then
+		creds=${rest%@*}
+		hostport=${rest##*@}
+		if [[ $creds == *":"* ]]; then
+			user=${creds%%:*}
+			pass=${creds#*:}
+		else
+			user=$creds
+			pass=""
+		fi
+	else
+		hostport=$rest
+	fi
+
+	if [[ $hostport == *"["* || $hostport == *"]"* ]]; then
+		err "IPv6 addresses are not supported in WINDSCRIBE_PROXY (Windscribe ProxyAddress requires IPv4)"
+		return 1
+	fi
+
+	if [[ $hostport != *":"* ]]; then
+		err "Invalid WINDSCRIBE_PROXY host/port '${hostport}' (expected host:port, e.g. http://host.docker.internal:2080)"
+		return 1
+	fi
+
+	host=${hostport%%:*}
+	port=${hostport#*:}
+
+	if [[ -z $host || $host == *[[:space:]]* || $host == *":"* ]]; then
+		err "Invalid WINDSCRIBE_PROXY host '${host}'"
+		return 1
+	fi
+
+	if [[ ! $port =~ ^[0-9]+$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
+		err "Invalid WINDSCRIBE_PROXY port '${port}' (expected integer 1-65535)"
+		return 1
+	fi
+	port=$((10#$port))
+
+	_out_mode=$mode
+	_out_host=$host
+	_out_port=$port
+	_out_user=$user
+	_out_pass=$pass
+}
+
+# Resolve a proxy hostname/domain (including host.docker.internal) to an IPv4 address.
+resolve_ipv4_host() {
+	local host=$1
+	local ip=""
+
+	if is_valid_ipv4 "$host"; then
+		printf '%s\n' "$host"
+		return 0
+	fi
+
+	if command -v getent >/dev/null 2>&1; then
+		ip=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR == 1 { print $1; exit }')
+		if [[ -z $ip ]]; then
+			ip=$(getent hosts "$host" 2>/dev/null | awk '$1 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/ { print $1; exit }')
+		fi
+	fi
+
+	if [[ -z $ip ]] || ! is_valid_ipv4 "$ip"; then
+		err "Failed to resolve WINDSCRIBE_PROXY host '${host}' to an IPv4 address (for host.docker.internal, ensure Docker extra_hosts host-gateway is configured)"
+		return 1
+	fi
+
+	printf '%s\n' "$ip"
+}
+
+effective_tcp_port() {
+	local raw_proto port
+	raw_proto=$(trim_whitespace "${WINDSCRIBE_PROTOCOL:-}")
+	if [[ ${raw_proto,,} =~ ^tcp:([0-9]+)$ ]]; then
+		port=$((10#${BASH_REMATCH[1]}))
+		if ((port >= 1 && port <= 65535)); then
+			printf '%s\n' "$port"
+			return 0
+		fi
+	fi
+	printf '443\n'
+}
+
+effective_windscribe_protocol() {
+	local raw_proxy raw_proto tcp_port
+	raw_proxy=$(trim_whitespace "${WINDSCRIBE_PROXY:-}")
+	raw_proto=$(trim_whitespace "${WINDSCRIBE_PROTOCOL:-}")
+
+	if [[ -n $raw_proxy ]]; then
+		tcp_port=$(effective_tcp_port)
+		printf 'tcp:%s\n' "$tcp_port"
+	else
+		printf '%s\n' "$raw_proto"
+	fi
+}
+
 # Merge managed connection settings into windscribe_cli.conf.
 # Windscribe's built-in proxy gateway is disabled so 3proxy owns the proxy port.
 # When WINDSCRIBE_FIREWALL is on/off, set FirewallMode=Manual so Auto mode does
 # not override it on connect/disconnect (and Always On cannot block off).
+# When WINDSCRIBE_PROXY is set, resolve hostnames to IPv4 and force TCP mode.
 sync_windscribe_conf() {
 	local lan_bypass fw fw_mode=""
+	local raw_proxy prev_proxy_mode proxy_mode="" proxy_host="" proxy_port="" proxy_user="" proxy_pass="" proxy_ip="" tcp_port="" raw_proto=""
 
 	lan_bypass=$(normalize_bool "${WINDSCRIBE_LAN_BYPASS:-true}")
 	fw=${WINDSCRIBE_FIREWALL:-}
 	fw=${fw,,}
+	raw_proxy=$(trim_whitespace "${WINDSCRIBE_PROXY:-}")
+	prev_proxy_mode=$(ini_get_key "$WS_CONF" "Connection" "ProxyMode")
 
 	ini_set_key "$WS_CONF" "Connection" "AllowLANTraffic" "$lan_bypass"
 	ini_set_key "$WS_CONF" "Connection" "Autoconnect" "false"
@@ -226,8 +412,46 @@ sync_windscribe_conf() {
 		;;
 	esac
 
+	if [[ -n $raw_proxy ]]; then
+		parse_upstream_proxy "$raw_proxy" proxy_mode proxy_host proxy_port proxy_user proxy_pass
+		proxy_ip=$(resolve_ipv4_host "$proxy_host")
+		tcp_port=$(effective_tcp_port)
+
+		raw_proto=$(trim_whitespace "${WINDSCRIBE_PROTOCOL:-}")
+		if [[ -n $raw_proto && ! ${raw_proto,,} =~ ^tcp(:[0-9]+)?$ ]]; then
+			log "WINDSCRIBE_PROXY is set; overriding WINDSCRIBE_PROTOCOL='${raw_proto}' to tcp:${tcp_port}"
+		fi
+
+		ini_set_key "$WS_CONF" "Connection" "ProxyMode" "$proxy_mode"
+		ini_set_key "$WS_CONF" "Connection" "ProxyAddress" "$proxy_ip"
+		ini_set_key "$WS_CONF" "Connection" "ProxyPort" "$proxy_port"
+		ini_set_key "$WS_CONF" "Connection" "ProxyUsername" "$proxy_user"
+		ini_set_key "$WS_CONF" "Connection" "ProxyPassword" "$proxy_pass"
+		ini_set_key "$WS_CONF" "Connection" "ConnectionMode" "Manual"
+		ini_set_key "$WS_CONF" "Connection" "ManualConnectionProtocol" "TCP"
+		ini_set_key "$WS_CONF" "Connection" "ManualConnectionPort" "$tcp_port"
+
+		if [[ $proxy_host == "$proxy_ip" ]]; then
+			log "Configured Windscribe upstream proxy (${proxy_mode} ${proxy_ip}:${proxy_port}${proxy_user:+, auth user=${proxy_user}}); switched protocol mode to TCP:${tcp_port}"
+		else
+			log "Configured Windscribe upstream proxy (${proxy_mode} ${proxy_host} -> ${proxy_ip}:${proxy_port}${proxy_user:+, auth user=${proxy_user}}); switched protocol mode to TCP:${tcp_port}"
+		fi
+	else
+		ini_set_key "$WS_CONF" "Connection" "ProxyMode" "None"
+		ini_set_key "$WS_CONF" "Connection" "ProxyAddress" ""
+		ini_set_key "$WS_CONF" "Connection" "ProxyPort" "0"
+		ini_set_key "$WS_CONF" "Connection" "ProxyUsername" ""
+		ini_set_key "$WS_CONF" "Connection" "ProxyPassword" ""
+
+		if [[ -n ${prev_proxy_mode:-} && ${prev_proxy_mode,,} != "none" ]]; then
+			ini_set_key "$WS_CONF" "Connection" "ConnectionMode" "Auto"
+			log "WINDSCRIBE_PROXY is unset; disabled upstream proxy (ProxyMode=None) and restored ConnectionMode=Auto"
+		fi
+	fi
+
+	chmod 0600 "$WS_CONF"
 	chown -R "$(ws_uid):$(ws_gid)" "$WS_CONF_DIR"
-	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, built-in proxy=false${fw_mode:+, firewall mode=${fw_mode}})"
+	log "Synced windscribe_cli.conf (LAN bypass=${lan_bypass}, built-in proxy=false${fw_mode:+, firewall mode=${fw_mode}}, upstream proxy=${proxy_mode:-None})"
 }
 
 # Add explicit main-table routes for LAN/RFC1918 subnets via the container's default
@@ -437,7 +661,7 @@ auto_connect_if_configured() {
 	local auto_connect loc proto
 	auto_connect=$(normalize_bool "${WINDSCRIBE_AUTO_CONNECT:-true}") || return 0
 	loc=${WINDSCRIBE_LOCATION:-}
-	proto=${WINDSCRIBE_PROTOCOL:-}
+	proto=$(effective_windscribe_protocol)
 
 	if [[ $auto_connect != "true" || -z $loc ]]; then
 		return 0
